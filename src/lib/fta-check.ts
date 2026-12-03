@@ -1,4 +1,5 @@
 import { execFileSync } from "node:child_process";
+import { statSync } from "node:fs";
 import path from "node:path";
 import { InvalidArgumentError } from "@commander-js/extra-typings";
 import type { FtaResult } from "../fta-types.js";
@@ -32,6 +33,9 @@ export function getViolations(
   { threshold, directory, configFile }: CheckOptions,
   ftaBinary: string = resolveFtaBinary(),
 ): FtaResult[] {
+  if (!statSync(directory).isDirectory()) {
+    throw new Error(`Not a directory: ${directory}`);
+  }
   const output = withTemporaryConfigFile(loadConfig(directory, configFile), (configPath) =>
     executeFta(ftaBinary, ["--json", "--config-path", configPath, directory]),
   );

@@ -297,6 +297,13 @@ describe("getViolations file names", () => {
     ["packages/app", "packages/app/lib/complex.ts"],
     [".", "lib/complex.ts"],
   ])("names files from the working directory when analyzing %j", (directory, expected) => {
+    const root = createProjectDirectory();
+    mkdirSync(path.resolve(root, directory), { recursive: true });
+    const cwd = process.cwd();
+    process.chdir(root);
+    onTestFinished(() => {
+      process.chdir(cwd);
+    });
     const ftaBinary = createFakeFtaBinary(`#!/bin/sh
 echo '[{"file_name": "lib/complex.ts", "fta_score": 75}]'
 `);

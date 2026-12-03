@@ -96,6 +96,12 @@ describe("createCliProgram exit status", () => {
     expect(checkExitStatusFor(["--threshold", "1000", directory])).toBe(0);
   });
 
+  it.each(["missing", "file.ts"])("is 2 when %s is not a directory", (name) => {
+    const directory = createProjectDirectory({ "file.ts": branchySource });
+
+    expect(checkExitStatusFor([path.join(directory, name)])).toBe(2);
+  });
+
   it("is 1 when a file scores above the threshold", () => {
     const directory = createProjectDirectory({ "classify.ts": branchySource });
 
