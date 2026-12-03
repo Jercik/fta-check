@@ -36,7 +36,11 @@ function findNearestConfigFile(directory: string): string | undefined {
 function readConfigFile(configPath: string): FtaConfig {
   try {
     const content = readFileSync(configPath, "utf8");
-    return JSON.parse(content) as FtaConfig;
+    const config: unknown = JSON.parse(content);
+    if (config === null || typeof config !== "object" || Array.isArray(config)) {
+      throw new TypeError(`Expected a JSON object in ${configPath}`);
+    }
+    return config;
   } catch (error) {
     if (error instanceof SyntaxError) {
       throw new SyntaxError(`Invalid JSON in ${configPath}: ${error.message}`, {

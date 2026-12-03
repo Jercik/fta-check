@@ -77,6 +77,17 @@ describe("loadConfig", () => {
     expect(result).toStrictEqual({ exclude_filenames: ["*.spec.ts"] });
   });
 
+  it.each(["null", "[]", "true", '"exclude_filenames"'])(
+    "rejects a non-object config: %s",
+    (json) => {
+      writeFileSync(path.join(temporaryDirectory, "fta.json"), json);
+
+      expect(() => loadConfig(temporaryDirectory, undefined)).toThrow(
+        /Expected a JSON object in .*fta\.json/u,
+      );
+    },
+  );
+
   it("throws a useful error for invalid fta.json", () => {
     writeFileSync(path.join(temporaryDirectory, "fta.json"), "{ invalid");
 
