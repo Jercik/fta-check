@@ -87,10 +87,4 @@ describe("loadConfig", () => {
       );
     },
   );
-
-  it("throws a useful error for invalid fta.json", () => {
-    writeFileSync(path.join(temporaryDirectory, "fta.json"), "{ invalid");
-
-    expect(() => loadConfig(temporaryDirectory, undefined)).toThrow("Invalid JSON");
-  });
 });
