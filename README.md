@@ -144,6 +144,22 @@ When all files pass (with `--verbose`):
 All files pass FTA threshold check (threshold: 60)
 ```
 
+## Try the Rust CLI from source
+
+The npm package still runs the Node CLI. To try the Rust implementation without
+changing your project's dependencies, build it in this checkout:
+
+```bash
+cargo build --release --locked --manifest-path native/Cargo.toml
+```
+
+From a project with `fta-cli` installed, run the resulting
+`native/target/release/fta-check` by its absolute path. It uses the project's
+installed analyzer and accepts the same thresholds and configuration files.
+It reads FTA's JSON output one file at a time and keeps only findings above
+the threshold. No violation report is printed if FTA fails or its output is
+incomplete.
+
 ## Development
 
 The `@j4k/oxlint-config` dev dependency lives on the private Forge registry `code.j4k.dev`, and `pnpm-workspace.yaml` routes the `@j4k` scope to it. Before `pnpm install` can resolve it, add an auth token for that registry to your user `~/.npmrc`:

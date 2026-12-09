@@ -1,0 +1,19 @@
+[package]
+name = "fta-check"
+version = "3.0.4"
+edition = "2024"
+rust-version = "1.90"
+description = "Check file complexity scores from the project's Fast TypeScript Analyzer"
+license = "MIT"
+repository = "https://code.j4k.dev/j4k-oss/fta-check"
+publish = false
+
+[dependencies]
+clap = { version = "4", features = ["derive"] }
+ryu-js = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["float_roundtrip"] }
+tempfile = "3"
+
+[lints.rust]
+unsafe_code = "forbid"

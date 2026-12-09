@@ -1,0 +1,34 @@
+name: Native CLI
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+
+jobs:
+  check:
+    if: >-
+      github.event_name == 'push' ||
+      (github.event.pull_request.head.repo.full_name == github.repository &&
+      toJSON(github.event.pull_request.flow) == '0')
+    runs-on: ubuntu-latest
+    container: code.j4k.dev/j4k-oss/node-rust:26-bookworm
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/cache/restore@v6
+        id: registry
+        with:
+          path: /usr/local/cargo/registry
+          key: fta-native-registry-${{ runner.arch }}-${{ hashFiles('native/Cargo.lock') }}
+      - run: cargo fetch --locked --manifest-path native/Cargo.toml
+      - run: cargo fmt --manifest-path native/Cargo.toml --check
+      - run: cargo clippy --locked --offline --manifest-path native/Cargo.toml --all-targets -- -D warnings
+      - run: cargo test --locked --offline --manifest-path native/Cargo.toml
+      - if: github.event_name == 'push' && steps.registry.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6
+        with:
+          path: /usr/local/cargo/registry
+          key: ${{ steps.registry.outputs.cache-primary-key }}
