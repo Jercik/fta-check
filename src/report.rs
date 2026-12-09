@@ -130,7 +130,7 @@ pub fn write(
         )?;
         writeln!(out, "   - Estimated bugs: {}\n", fixed(h.bugs))?;
     }
-    let guidance = include_str!("../../bin/refactoring-guidance.txt");
+    let guidance = include_str!("../assets/refactoring-guidance.txt");
     writeln!(out, "{guidance}")?;
     writeln!(
         out,

@@ -1,10 +1,21 @@
 # fta-check
 
+Fail a build when a file's FTA complexity score goes over a threshold, and tell the developer or agent how to fix it.
+
 Source: https://code.j4k.dev/j4k-oss/fta-check. github.com/Jercik/fta-check is a read-only mirror; open issues and pull requests on the Forge.
 
-A thin wrapper around [FTA (Fast TypeScript Analyzer)](https://github.com/sgb-io/fta) that provides actionable error messages for automated code quality checks and AI agent guidance.
+## Why
 
-Requires Node.js 26.0.0 or later.
+[FTA (Fast TypeScript Analyzer)](https://github.com/sgb-io/fta) scores every file, but a score alone doesn't say what to do about it. `fta-check` runs your project's installed `fta-cli`, compares each score with a threshold, and prints the metrics plus guidance on rethinking the design of a file that is too complex, including which shortcuts only move the score.
+
+## Quick start
+
+```bash
+pnpm add -D @j4k-oss/fta-check fta-cli
+pnpm exec fta-check ./src
+```
+
+The package lives on the `code.j4k.dev` registry, so map the `@j4k-oss` scope to it first (see Installation).
 
 ## Installation
 
@@ -53,17 +64,25 @@ minimumReleaseAgeExclude:
 pnpm add -D @j4k-oss/fta-check fta-cli
 ```
 
-**Note**: `fta-cli` is a peer dependency and must be installed alongside `fta-check`. `fta-check` resolves the installed `fta-cli` package and runs its platform binary directly, bypassing the `fta` command, which fails when the install path contains a space.
+### The `fta-cli` peer
+
+`fta-cli` is a peer dependency: install it in the project you check. `fta-check` runs the platform binary inside the installed `fta-cli` package directly, bypassing the `fta` command, which fails when the install path contains a space. If it can't find the package, it exits with status 2 and asks you to install `fta-cli`.
+
+A copy installed by a package manager looks for `node_modules/fta-cli` starting from its own location, so it uses the `fta-cli` that was installed next to it. A binary installed any other way, such as from a release archive or with `cargo install`, looks upward from the current directory instead.
+
+### Supported platforms
+
+Apple Silicon macOS, and Linux with glibc on x64 and arm64. The package ships one prebuilt binary per platform and picks the right one at run time.
 
 ## Usage
 
-The examples run the globally installed `fta-check` command. In a project that has it as a dev dependency, run `pnpm exec fta-check` or call it from a package script.
+The examples run the `fta-check` command. In a project that has it as a dev dependency, use `pnpm exec fta-check` or call it from a package script.
 
 ```bash
-# Analyze current directory
+# Analyze the current directory
 fta-check
 
-# Analyze specific directory
+# Analyze a specific directory
 fta-check ./src
 
 # Report files scoring above 50 instead of 60
@@ -72,22 +91,18 @@ fta-check --threshold 50
 # Use this fta.json instead of the nearest one
 fta-check --config config/fta.json
 
-# Show success message (silent by default)
+# Print a success message (silent by default)
 fta-check --verbose
 
-# Show help
+# List every option
 fta-check --help
 ```
 
-### Output Behavior
+`fta-check --help` is the reference for the options. `--threshold` takes a positive number; JavaScript number syntax such as `1e2`, `0x40` or `Infinity` is accepted.
 
-`fta-check` follows Unix conventions:
+### Output and exit status
 
-- **Silent on success**: No output when all files pass (exit code 0)
-- **Verbose mode**: Use `-v` or `--verbose` to see a success message
-- **Violations reported to stderr**: All output goes to stderr, keeping stdout clean for piping
-
-The exit status tells a script which outcome it got:
+`fta-check` writes nothing to stdout, except for `--version`, which prints the version there. Reports, errors and the `--verbose` message go to stderr. It prints nothing when every file passes, and it prints no report when `fta` fails or its output is incomplete.
 
 | Status | Meaning                                                                                                                    |
 | ------ | -------------------------------------------------------------------------------------------------------------------------- |
@@ -95,11 +110,15 @@ The exit status tells a script which outcome it got:
 | 1      | At least one file scores above the threshold.                                                                              |
 | 2      | The check could not run, for example on an unknown option, a missing `fta-cli`, an invalid `fta.json`, or a failing `fta`. |
 
+When all files pass with `--verbose`:
+
+```
+All files pass FTA threshold check (threshold: 60)
+```
+
 ## Configuration
 
-### Default Settings
-
-`fta-check` applies sensible defaults that exclude test files from analysis:
+Most projects need no `fta.json`. By default `fta-check` excludes test files:
 
 ```json
 {
@@ -107,13 +126,9 @@ The exit status tells a script which outcome it got:
 }
 ```
 
-This means most projects don't need an `fta.json` file at all.
+To customize FTA, create an `fta.json` in your project. `fta-check` uses the nearest one in the analyzed directory or any directory above it, so a package in a monorepo can keep its own. `--config <file>` names one to use instead. The file must contain a JSON object. FTA settings such as `exclude_under` go there, and each key you set replaces the default for that key completely, with no merging. See the [FTA configuration docs](https://ftaproject.dev/docs/configuration) for the available keys.
 
-### Customizing Configuration
-
-Create an `fta.json` file in your project root to customize settings. `fta-check` uses the nearest `fta.json` in the directory it analyzes or any directory above it, so a package in a monorepo can keep its own; `--config <file>` names one to use instead. FTA settings such as `exclude_under` go in that file: `fta-check` accepts only the options its `--help` lists. Each key you specify **completely replaces** the corresponding default (no merging). See the [official FTA configuration docs](https://ftaproject.dev/docs/configuration) for all available options.
-
-To include test files in analysis, override the default with an empty array:
+To include test files, override the default with an empty array:
 
 ```json
 {
@@ -121,65 +136,22 @@ To include test files in analysis, override the default with an empty array:
 }
 ```
 
-Use `--threshold` (not `score_cap`) with `fta-check` to control which files are reported as violations while ensuring a detailed report is generated.
-
-### Troubleshooting
-
-- Error: `fta-cli not found`
-  - Install the peer dependency in your project: `npm i -D fta-cli` (or `yarn add -D fta-cli`, `pnpm add -D fta-cli`).
-
-## What does it do?
-
-`fta-check` runs FTA analysis and formats the output to show:
-
-- **File-level metrics**: Complexity scores, maintainability ratings, and Halstead metrics
-- **Refactoring guidance**: How to rethink the design of a file over the threshold, and which shortcuts only move the score
-- **Machine-parseable output**: Clean text output to stderr, suitable for CI pipelines and scripting
-
-## Example Output
-
-When all files pass (with `--verbose`):
-
-```
-All files pass FTA threshold check (threshold: 60)
-```
-
-## Try the Rust CLI from source
-
-The npm package still runs the Node CLI. To try the Rust implementation without
-changing your project's dependencies, build it in this checkout:
-
-```bash
-cargo build --release --locked --manifest-path native/Cargo.toml
-```
-
-From a project with `fta-cli` installed, run the resulting
-`native/target/release/fta-check` by its absolute path. It uses the project's
-installed analyzer and accepts the same thresholds and configuration files.
-No violation report is printed if FTA fails or its output is
-incomplete.
+Set the cutoff with `--threshold`, not `score_cap`, so `fta-check` still receives every score and can write a complete report.
 
 ## Development
 
-The `@j4k/oxlint-config` dev dependency lives on the private Forge registry `code.j4k.dev`, and `pnpm-workspace.yaml` routes the `@j4k` scope to it. Before `pnpm install` can resolve it, add an auth token for that registry to your user `~/.npmrc`:
-
-```
-//code.j4k.dev/api/packages/j4k/npm/:_authToken=YOUR_TOKEN
-```
+Build and test with Cargo:
 
 ```bash
-# Install dependencies
-pnpm install
-
-# Build the project
-pnpm run build
-
-# Watch mode for development
-pnpm run dev
-
-# Test locally
-node ./bin/fta-check --help
+cargo build --release --locked
+cargo test
 ```
+
+Run the result from a project that has `fta-cli` installed. A binary outside `node_modules` looks for `fta-cli` from the current directory.
+
+## After a stable release
+
+The npm package is built from this repository's release binaries in https://code.j4k.dev/j4k-oss/npm-tools. To publish a new release to npm, raise `version` in `packages/fta-check.json` there through a pull request.
 
 ## License
 

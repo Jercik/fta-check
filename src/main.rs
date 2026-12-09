@@ -9,7 +9,7 @@ use std::process::ExitCode;
 
 use clap::{Parser, error::ErrorKind};
 
-const VERSION: &str = env!("FTA_CHECK_VERSION");
+const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 #[derive(Parser)]
 #[command(version = VERSION, about, args_override_self = true)]
