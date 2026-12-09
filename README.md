@@ -102,7 +102,7 @@ fta-check --help
 
 ### Output and exit status
 
-`fta-check` writes nothing to stdout, except for `--version`, which prints the version there. Reports, errors and the `--verbose` message go to stderr. It prints nothing when every file passes, and it prints no report when `fta` fails or its output is incomplete.
+`--help` and `--version` print to stdout and exit with status 0. Otherwise `fta-check` writes nothing to stdout: reports, errors and the `--verbose` message go to stderr. It prints nothing when every file passes, and it prints no report when `fta` fails or its output is incomplete.
 
 | Status | Meaning                                                                                                                    |
 | ------ | -------------------------------------------------------------------------------------------------------------------------- |

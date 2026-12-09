@@ -11,7 +11,9 @@ fn version_reports_the_crate_version_without_a_peer() {
     assert_eq!(output.status.code(), Some(0));
     assert!(output.stderr.is_empty());
     assert_eq!(
-        output.stdout,
-        format!("{}\n", env!("CARGO_PKG_VERSION")).into_bytes()
+        std::str::from_utf8(&output.stdout)
+            .unwrap()
+            .strip_suffix('\n'),
+        Some(env!("CARGO_PKG_VERSION"))
     );
 }
