@@ -6,16 +6,25 @@ use std::path::{Path, PathBuf};
 use serde_json::Value;
 
 pub fn resolve() -> Result<PathBuf, String> {
-    let binary = match (env::consts::OS, env::consts::ARCH) {
-        ("macos", "aarch64") => "fta-aarch64-apple-darwin/fta",
-        ("macos", "x86_64") => "fta-x86_64-apple-darwin/fta",
-        ("linux", "arm") => "fta-arm-unknown-linux-musleabi/fta",
-        ("linux", "aarch64") => "fta-aarch64-unknown-linux-musl/fta",
-        ("linux", "x86_64") => "fta-x86_64-unknown-linux-musl/fta",
-        ("windows", "aarch64") => "fta-aarch64-pc-windows-msvc/fta.exe",
-        ("windows", "x86_64") => "fta-x86_64-pc-windows-msvc/fta.exe",
-        (os, arch) => return Err(format!("fta-cli ships no binary for {os}-{arch}")),
+    let os = match env::consts::OS {
+        "macos" => "darwin",
+        "windows" => "win32",
+        os => os,
     };
+    let arch = match env::consts::ARCH {
+        "aarch64" => "arm64",
+        "x86_64" => "x64",
+        arch => arch,
+    };
+    let platform = format!("{os}-{arch}");
+    let binaries = crate::bundled::binary_paths();
+    let binary = binaries.get(platform.as_str()).ok_or_else(|| {
+        format!(
+            "fta-cli ships no binary for {}-{}",
+            env::consts::OS,
+            env::consts::ARCH
+        )
+    })?;
     let executable = env::current_exe()
         .and_then(fs::canonicalize)
         .map_err(|error| format!("Cannot locate the fta-check executable: {error}"))?;

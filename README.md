@@ -156,8 +156,7 @@ cargo build --release --locked --manifest-path native/Cargo.toml
 From a project with `fta-cli` installed, run the resulting
 `native/target/release/fta-check` by its absolute path. It uses the project's
 installed analyzer and accepts the same thresholds and configuration files.
-It reads FTA's JSON output one file at a time and keeps only findings above
-the threshold. No violation report is printed if FTA fails or its output is
+No violation report is printed if FTA fails or its output is
 incomplete.
 
 ## Development

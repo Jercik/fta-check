@@ -1,16 +1,8 @@
 import { createRequire } from "node:module";
 import path from "node:path";
+import ftaBinaries from "../../bin/fta-binaries.json" with { type: "json" };
 
-// Mirrors fta-cli 3.x getBinaryPath(); its `fta` bin shells out unquoted and breaks on paths with spaces.
-const binaryByPlatform: Record<string, string> = {
-  "darwin-arm64": "fta-aarch64-apple-darwin/fta",
-  "darwin-x64": "fta-x86_64-apple-darwin/fta",
-  "linux-arm": "fta-arm-unknown-linux-musleabi/fta",
-  "linux-arm64": "fta-aarch64-unknown-linux-musl/fta",
-  "linux-x64": "fta-x86_64-unknown-linux-musl/fta",
-  "win32-arm64": "fta-aarch64-pc-windows-msvc/fta.exe",
-  "win32-x64": "fta-x86_64-pc-windows-msvc/fta.exe",
-};
+const binaryByPlatform: Record<string, string> = ftaBinaries;
 
 function locateFtaCliDirectory(): string {
   try {

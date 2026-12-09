@@ -1,0 +1,9 @@
+{
+  "darwin-arm64": "fta-aarch64-apple-darwin/fta",
+  "darwin-x64": "fta-x86_64-apple-darwin/fta",
+  "linux-arm": "fta-arm-unknown-linux-musleabi/fta",
+  "linux-arm64": "fta-aarch64-unknown-linux-musl/fta",
+  "linux-x64": "fta-x86_64-unknown-linux-musl/fta",
+  "win32-arm64": "fta-aarch64-pc-windows-msvc/fta.exe",
+  "win32-x64": "fta-x86_64-pc-windows-msvc/fta.exe"
+}

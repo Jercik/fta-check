@@ -1,3 +1,4 @@
+mod bundled;
 mod engine;
 mod peer;
 mod report;
@@ -8,8 +9,10 @@ use std::process::ExitCode;
 
 use clap::{Parser, error::ErrorKind};
 
+const VERSION: &str = env!("FTA_CHECK_VERSION");
+
 #[derive(Parser)]
-#[command(version, about, args_override_self = true)]
+#[command(version = VERSION, about, args_override_self = true)]
 struct Cli {
     /// FTA threshold (positive number)
     #[arg(long, default_value = "60", value_name = "number", value_parser = positive_threshold, allow_hyphen_values = true)]
@@ -97,7 +100,7 @@ fn main() -> ExitCode {
     let cli = match Cli::try_parse() {
         Ok(cli) => cli,
         Err(error) if error.kind() == ErrorKind::DisplayVersion => {
-            println!("{}", env!("CARGO_PKG_VERSION"));
+            println!("{VERSION}");
             return ExitCode::SUCCESS;
         }
         Err(error) => {
@@ -122,19 +125,81 @@ fn main() -> ExitCode {
 #[cfg(test)]
 mod tests {
     use super::*;
+
     #[test]
-    fn thresholds_match_the_cli_numeric_syntax() {
-        for (text, expected) in [
-            (" .5e2 ", 50.0),
-            ("0xf", 15.0),
-            ("0b10", 2.0),
-            ("0O17", 15.0),
-            ("Infinity", f64::INFINITY),
-        ] {
-            assert_eq!(positive_threshold(text), Ok(expected));
-        }
-        for text in ["0", "-1", "nan", "inf", "0x", "0o8", "", "12junk"] {
-            assert!(positive_threshold(text).is_err());
-        }
+    fn parses_scientific_notation_with_whitespace() {
+        assert_eq!(positive_threshold(" .5e2 "), Ok(50.0));
+    }
+
+    #[test]
+    fn parses_hexadecimal() {
+        assert_eq!(positive_threshold("0xf"), Ok(15.0));
+    }
+
+    #[test]
+    fn parses_binary() {
+        assert_eq!(positive_threshold("0b10"), Ok(2.0));
+    }
+
+    #[test]
+    fn parses_octal() {
+        assert_eq!(positive_threshold("0O17"), Ok(15.0));
+    }
+
+    #[test]
+    fn accepts_infinity() {
+        assert_eq!(positive_threshold("Infinity"), Ok(f64::INFINITY));
+    }
+
+    #[test]
+    fn rejects_zero() {
+        assert_eq!(positive_threshold("0"), Err("Expected a positive number."));
+    }
+
+    #[test]
+    fn rejects_negative_numbers() {
+        assert_eq!(positive_threshold("-1"), Err("Expected a positive number."));
+    }
+
+    #[test]
+    fn rejects_nan() {
+        assert_eq!(
+            positive_threshold("nan"),
+            Err("Expected a positive number.")
+        );
+    }
+
+    #[test]
+    fn rejects_short_infinity() {
+        assert_eq!(
+            positive_threshold("inf"),
+            Err("Expected a positive number.")
+        );
+    }
+
+    #[test]
+    fn rejects_hexadecimal_without_digits() {
+        assert_eq!(positive_threshold("0x"), Err("Expected a positive number."));
+    }
+
+    #[test]
+    fn rejects_non_octal_digits() {
+        assert_eq!(
+            positive_threshold("0o8"),
+            Err("Expected a positive number.")
+        );
+    }
+
+    #[test]
+    fn rejects_empty_input() {
+        assert_eq!(positive_threshold(""), Err("Expected a positive number."));
+    }
+
+    #[test]
+    fn rejects_trailing_text() {
+        assert_eq!(
+            positive_threshold("12junk"),
+            Err("Expected a positive number.")
+        );
     }
 }

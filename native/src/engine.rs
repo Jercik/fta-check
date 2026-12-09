@@ -4,7 +4,7 @@ use std::path::{Component, Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::thread;
 
-use serde_json::{Map, Value, json};
+use serde_json::Value;
 use tempfile::NamedTempFile;
 
 use crate::report::{self, Violation};
@@ -115,8 +115,7 @@ fn temporary_config(directory: &Path, config: Option<&Path>) -> Result<NamedTemp
         Some(path) => Some(path.to_owned()),
         None => nearest_config(directory)?,
     };
-    let mut settings = Map::new();
-    settings.insert("exclude_filenames".into(), json!(["*.test.{ts,tsx}"]));
+    let mut settings = crate::bundled::default_config();
     if let Some(path) = selected {
         let contents =
             fs::read(&path).map_err(|error| format!("Cannot read {}: {error}", path.display()))?;
@@ -165,6 +164,7 @@ fn nearest_config(directory: &Path) -> Result<Option<PathBuf>, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
     use tempfile::tempdir;
 
     fn read_effective(directory: &Path, config: Option<&Path>) -> Value {
