@@ -7,11 +7,12 @@ use std::thread;
 use serde_json::Value;
 use tempfile::NamedTempFile;
 
+use crate::analysis_directory::AnalysisDirectory;
 use crate::report::{self, Violation};
 
 pub fn check(
     binary: &Path,
-    directory: &Path,
+    directory: &AnalysisDirectory,
     config: Option<&Path>,
     threshold: f64,
 ) -> Result<Vec<Violation>, String> {
@@ -21,7 +22,7 @@ pub fn check(
         .arg("--config-path")
         .arg(config_file.path())
         .arg("--")
-        .arg(directory)
+        .arg(directory.operand())
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -105,7 +106,10 @@ fn diagnostic_text(prefix: &[u8]) -> String {
     }
 }
 
-fn temporary_config(directory: &Path, config: Option<&Path>) -> Result<NamedTempFile, String> {
+fn temporary_config(
+    directory: &AnalysisDirectory,
+    config: Option<&Path>,
+) -> Result<NamedTempFile, String> {
     let selected = match config {
         Some(path) => Some(path.to_owned()),
         None => nearest_config(directory)?,
@@ -132,10 +136,8 @@ fn temporary_config(directory: &Path, config: Option<&Path>) -> Result<NamedTemp
     Ok(file)
 }
 
-fn nearest_config(directory: &Path) -> Result<Option<PathBuf>, String> {
-    let absolute = std::path::absolute(directory)
-        .map_err(|error| format!("Cannot resolve {}: {error}", directory.display()))?;
-    for ancestor in absolute.ancestors() {
+fn nearest_config(directory: &AnalysisDirectory) -> Result<Option<PathBuf>, String> {
+    for ancestor in directory.ancestors() {
         let path = ancestor.join("fta.json");
         if path
             .try_exists()
@@ -154,7 +156,8 @@ mod tests {
     use tempfile::tempdir;
 
     fn read_effective(directory: &Path, config: Option<&Path>) -> Value {
-        let file = temporary_config(directory, config).unwrap();
+        let directory = AnalysisDirectory::resolve(directory.to_owned()).unwrap();
+        let file = temporary_config(&directory, config).unwrap();
         serde_json::from_slice(&fs::read(file.path()).unwrap()).unwrap()
     }
 
@@ -173,6 +176,32 @@ mod tests {
         assert_eq!(
             read_effective(&project, None),
             json!({"future_setting":{"enabled":false},"exclude_filenames":["*.test.{ts,tsx}"]})
+        );
+    }
+
+    #[test]
+    fn skips_config_in_a_directory_left_through_dot_dot() {
+        let scratch = tempdir().unwrap();
+        let root = scratch.path();
+        fs::create_dir_all(root.join("project/a")).unwrap();
+        fs::create_dir(root.join("project/b")).unwrap();
+        fs::write(root.join("project/a/fta.json"), r#"{"exclude_under":30}"#).unwrap();
+        fs::write(root.join("fta.json"), r#"{"exclude_under":0}"#).unwrap();
+
+        assert_eq!(
+            read_effective(&root.join("project/a/../b"), None),
+            json!({"exclude_under":0,"exclude_filenames":["*.test.{ts,tsx}"]})
+        );
+    }
+
+    #[test]
+    fn empty_explicit_config_keeps_the_default_filename_exclusions() {
+        let scratch = tempdir().unwrap();
+        let config = scratch.path().join("custom.json");
+        fs::write(&config, "{}").unwrap();
+        assert_eq!(
+            read_effective(scratch.path(), Some(&config)),
+            json!({"exclude_filenames":["*.test.{ts,tsx}"]})
         );
     }
 
@@ -197,7 +226,8 @@ mod tests {
             let binary = directory.join("fake analyzer");
             fs::write(&binary, format!("#!/bin/sh\nset -eu\n{script}\n")).unwrap();
             fs::set_permissions(&binary, fs::Permissions::from_mode(0o755)).unwrap();
-            check(&binary, directory, None, 60.0)
+            let directory = AnalysisDirectory::resolve(directory.to_owned())?;
+            check(&binary, &directory, None, 60.0)
         }
 
         #[test]

@@ -7,6 +7,11 @@ use std::process::{Command, Output};
 use tempfile::tempdir;
 
 fn run_fixture(script: &str, args: &[&str]) -> Output {
+    let root = tempdir().unwrap();
+    run_fixture_in(root.path(), script, args)
+}
+
+fn run_fixture_in(root: &Path, script: &str, args: &[&str]) -> Output {
     let platform = match (std::env::consts::OS, std::env::consts::ARCH) {
         ("macos", "aarch64") => "aarch64-apple-darwin",
         ("macos", "x86_64") => "x86_64-apple-darwin",
@@ -15,8 +20,7 @@ fn run_fixture(script: &str, args: &[&str]) -> Output {
         ("linux", "arm") => "arm-unknown-linux-musleabi",
         other => panic!("unsupported analyzer platform: {other:?}"),
     };
-    let root = tempdir().unwrap();
-    let peer = root.path().join("node_modules/fta-cli");
+    let peer = root.join("node_modules/fta-cli");
     let bin_dir = peer.join("binaries").join(format!("fta-{platform}"));
     fs::create_dir_all(&bin_dir).unwrap();
     fs::write(
@@ -28,7 +32,7 @@ fn run_fixture(script: &str, args: &[&str]) -> Output {
     fs::write(&binary, format!("#!/bin/sh\n{script}\n")).unwrap();
     fs::set_permissions(binary, fs::Permissions::from_mode(0o755)).unwrap();
     Command::new(env!("CARGO_BIN_EXE_fta-check"))
-        .current_dir(root.path())
+        .current_dir(root)
         .args(args)
         .output()
         .unwrap()
@@ -57,14 +61,34 @@ fn prints_findings_only_after_fta_succeeds_with_a_complete_report() {
     assert!(report.ends_with("Found 1 file(s) exceeding threshold of 60\n"));
 }
 
+#[test]
+fn withholds_findings_when_the_analyzer_fails_after_printing_a_complete_report() {
+    let result = run_fixture(
+        &format!("{PRINT_FINDING}; printf 'analysis failed' >&2; exit 7"),
+        &[],
+    );
+    assert_eq!(result.status.code(), Some(2));
+    assert!(result.stdout.is_empty());
+    assert_eq!(
+        result.stderr,
+        b"Error: FTA CLI failed with exit code 7: analysis failed\n"
+    );
+}
+
 fn check_short_file(directory: &Path) -> Output {
-    run_fixture(
+    let root = tempdir().unwrap();
+    let result = run_fixture_in(
+        root.path(),
         &format!(
-            r#"grep -q '"exclude_under":[[:space:]]*0' "$3" || {{ printf '[]'; exit 0; }}
+            r#"cp "$3" config-used.json || exit 1
 {PRINT_FINDING}"#
         ),
         &[directory.to_str().unwrap()],
-    )
+    );
+    let config = fs::read(root.path().join("config-used.json")).unwrap();
+    let settings: serde_json::Value = serde_json::from_slice(&config).unwrap();
+    assert_eq!(settings["exclude_under"], 0);
+    result
 }
 
 #[test]
@@ -118,6 +142,23 @@ fn unrelated_parent_traversals_preserve_the_linking_projects_config() {
 }
 
 #[test]
+fn follows_a_second_link_after_resolving_a_parent_in_the_first_target() {
+    let project = tempdir().unwrap();
+    let root = project.path();
+    fs::create_dir(root.join("plain")).unwrap();
+    fs::create_dir_all(root.join("app/child")).unwrap();
+    symlink("plain/../alias", root.join("chain")).unwrap();
+    symlink("app/child", root.join("alias")).unwrap();
+    fs::write(root.join("fta.json"), r#"{"exclude_under":30}"#).unwrap();
+    fs::write(root.join("app/fta.json"), r#"{"exclude_under":0}"#).unwrap();
+
+    let result = check_short_file(&root.join("chain/.."));
+    assert_eq!(result.status.code(), Some(1));
+    let report = String::from_utf8(result.stderr).unwrap();
+    assert!(report.contains("/app/sample.ts\n   FTA Score: 61.00 (Needs improvement)"));
+}
+
+#[test]
 fn a_parent_component_cannot_traverse_a_regular_file() {
     let project = tempdir().unwrap();
     fs::write(project.path().join("input.ts"), "").unwrap();
@@ -137,4 +178,15 @@ fn an_unfinished_report_is_not_a_verdict() {
         result.stderr,
         b"Error: FTA CLI failed with exit code 1: analyzer interrupted\n"
     );
+}
+
+#[test]
+fn rejects_an_unfinished_report_even_if_the_analyzer_exits_successfully() {
+    let result = run_fixture("printf '['", &[]);
+    assert_eq!(result.status.code(), Some(2));
+    assert!(result.stdout.is_empty());
+    let error = String::from_utf8(result.stderr).unwrap();
+    assert!(error.starts_with("Error: FTA CLI printed output that is not JSON: SyntaxError:"));
+    assert!(!error.contains("FTA Score Violations"));
+    assert!(!error.contains("exceeding threshold"));
 }
