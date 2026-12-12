@@ -1,7 +1,8 @@
 #![cfg(unix)]
 
 use std::fs;
-use std::os::unix::fs::PermissionsExt;
+use std::os::unix::fs::{PermissionsExt, symlink};
+use std::path::Path;
 use std::process::{Command, Output};
 use tempfile::tempdir;
 
@@ -44,17 +45,87 @@ fn verbose_success_from_the_installed_peer_is_only_on_stderr() {
     );
 }
 
+const PRINT_FINDING: &str = r#"printf '%s' '[{"fta_score":61,"file_name":"sample.ts","assessment":"Needs improvement","cyclo":3,"line_count":19,"halstead":{"uniq_operators":1,"uniq_operands":1,"total_operators":1,"total_operands":1,"volume":3,"difficulty":2,"bugs":0}}]'"#;
+
 #[test]
 fn prints_findings_only_after_fta_succeeds_with_a_complete_report() {
-    let result = run_fixture(
-        r#"printf '%s' '[{"fta_score":61,"file_name":"sample.ts","assessment":"Needs improvement","cyclo":3,"line_count":19,"halstead":{"uniq_operators":1,"uniq_operands":1,"total_operators":1,"total_operands":1,"volume":3,"difficulty":2,"bugs":0}}]'"#,
-        &[],
-    );
+    let result = run_fixture(PRINT_FINDING, &[]);
     assert_eq!(result.status.code(), Some(1));
     assert!(result.stdout.is_empty());
     let report = String::from_utf8(result.stderr).unwrap();
     assert!(report.contains("X sample.ts\n   FTA Score: 61.00 (Needs improvement)"));
     assert!(report.ends_with("Found 1 file(s) exceeding threshold of 60\n"));
+}
+
+fn check_short_file(directory: &Path) -> Output {
+    run_fixture(
+        &format!(
+            r#"grep -q '"exclude_under":[[:space:]]*0' "$3" || {{ printf '[]'; exit 0; }}
+{PRINT_FINDING}"#
+        ),
+        &[directory.to_str().unwrap()],
+    )
+}
+
+#[test]
+fn follows_symlinks_before_parent_components_for_config_and_reported_files() {
+    let project = tempdir().unwrap();
+    let root = project.path();
+    fs::create_dir_all(root.join("app/lib")).unwrap();
+    fs::create_dir(root.join("app/src")).unwrap();
+    fs::create_dir(root.join("mirror")).unwrap();
+    symlink("../app/lib", root.join("mirror/lib")).unwrap();
+    fs::write(root.join("mirror/fta.json"), r#"{"exclude_under":30}"#).unwrap();
+    fs::write(root.join("app/src/fta.json"), r#"{"exclude_under":0}"#).unwrap();
+    fs::write(root.join("app/src/sample.ts"), "export const total = 5;").unwrap();
+
+    let result = check_short_file(&root.join("mirror/lib/../src"));
+    assert_eq!(result.status.code(), Some(1));
+    let report = String::from_utf8(result.stderr).unwrap();
+    let file = report
+        .lines()
+        .find_map(|line| line.strip_prefix("X "))
+        .unwrap();
+    assert_eq!(fs::read_to_string(file).unwrap(), "export const total = 5;");
+}
+
+#[test]
+fn unrelated_parent_traversals_preserve_the_linking_projects_config() {
+    let project = tempdir().unwrap();
+    let root = project.path();
+    fs::create_dir(root.join("plain")).unwrap();
+    fs::create_dir(root.join("project")).unwrap();
+    fs::create_dir_all(root.join("external/src/child")).unwrap();
+    symlink("../external/src", root.join("project/src")).unwrap();
+    symlink("child", root.join("external/src/alias")).unwrap();
+    fs::write(root.join("project/fta.json"), r#"{"exclude_under":0}"#).unwrap();
+    fs::write(root.join("external/fta.json"), r#"{"exclude_under":30}"#).unwrap();
+
+    let direct = check_short_file(&root.join("project/src"));
+    let prefix = check_short_file(&root.join("plain/../project/src"));
+    let suffix = check_short_file(&root.join("project/src/child/.."));
+    let linked_child = check_short_file(&root.join("project/src/alias/.."));
+    assert_eq!(direct.status.code(), Some(1));
+    assert_eq!(prefix.status.code(), Some(1));
+    let report = String::from_utf8(prefix.stderr).unwrap();
+    assert!(report.contains("/project/src/sample.ts\n   FTA Score: 61.00 (Needs improvement)"));
+    assert_eq!(suffix.status.code(), Some(1));
+    let report = String::from_utf8(suffix.stderr).unwrap();
+    assert!(report.contains("/project/src/sample.ts\n   FTA Score: 61.00 (Needs improvement)"));
+    assert_eq!(linked_child.status.code(), Some(1));
+    let report = String::from_utf8(linked_child.stderr).unwrap();
+    assert!(report.contains("/project/src/sample.ts\n   FTA Score: 61.00 (Needs improvement)"));
+}
+
+#[test]
+fn a_parent_component_cannot_traverse_a_regular_file() {
+    let project = tempdir().unwrap();
+    fs::write(project.path().join("input.ts"), "").unwrap();
+    let directory = project.path().join("input.ts/..");
+    let result = run_fixture("printf '[]'", &[directory.to_str().unwrap()]);
+    assert_eq!(result.status.code(), Some(2));
+    let error = String::from_utf8(result.stderr).unwrap();
+    assert!(error.contains("input.ts/.."));
 }
 
 #[test]

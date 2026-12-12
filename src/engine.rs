@@ -1,6 +1,6 @@
 use std::fs;
 use std::io::{self, Read};
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::thread;
 
@@ -15,11 +15,6 @@ pub fn check(
     config: Option<&Path>,
     threshold: f64,
 ) -> Result<Vec<Violation>, String> {
-    let metadata = fs::metadata(directory)
-        .map_err(|error| format!("Cannot access {}: {error}", directory.display()))?;
-    if !metadata.is_dir() {
-        return Err(format!("Not a directory: {}", directory.display()));
-    }
     let config_file = temporary_config(directory, config)?;
     let mut child = Command::new(binary)
         .arg("--json")
@@ -140,16 +135,7 @@ fn temporary_config(directory: &Path, config: Option<&Path>) -> Result<NamedTemp
 fn nearest_config(directory: &Path) -> Result<Option<PathBuf>, String> {
     let absolute = std::path::absolute(directory)
         .map_err(|error| format!("Cannot resolve {}: {error}", directory.display()))?;
-    let mut normalized = PathBuf::new();
-    for component in absolute.components() {
-        if component == Component::ParentDir {
-            normalized.pop();
-        } else {
-            normalized.push(component.as_os_str());
-        }
-    }
-
-    for ancestor in normalized.ancestors() {
+    for ancestor in absolute.ancestors() {
         let path = ancestor.join("fta.json");
         if path
             .try_exists()

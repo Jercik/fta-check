@@ -4,7 +4,7 @@ mod peer;
 mod report;
 
 use std::io::{self, Write};
-use std::path::PathBuf;
+use std::path::{Component, Path, PathBuf};
 use std::process::ExitCode;
 
 use clap::{Parser, error::ErrorKind};
@@ -69,17 +69,56 @@ fn positive_threshold(value: &str) -> Result<f64, &'static str> {
         .ok_or("Expected a positive number.")
 }
 
+fn resolve_parent_components(path: &Path) -> io::Result<PathBuf> {
+    let mut resolved = PathBuf::new();
+    for part in path.components() {
+        if part != Component::ParentDir {
+            resolved.push(part);
+            continue;
+        }
+        while resolved.symlink_metadata()?.is_symlink() {
+            let target = resolved.read_link()?;
+            resolved.pop();
+            resolved = resolve_parent_components(&resolved.join(target))?;
+        }
+        resolved.pop();
+    }
+    Ok(resolved)
+}
+
+fn analysis_directory(directory: PathBuf) -> Result<PathBuf, String> {
+    let metadata = directory
+        .metadata()
+        .map_err(|error| format!("Cannot access {}: {error}", directory.display()))?;
+    if !metadata.is_dir() {
+        return Err(format!("Not a directory: {}", directory.display()));
+    }
+    if !directory
+        .components()
+        .any(|part| part == Component::ParentDir)
+    {
+        return Ok(directory);
+    }
+    let resolve_error = |error| format!("Cannot resolve {}: {error}", directory.display());
+    let absolute = std::path::absolute(&directory).map_err(resolve_error)?;
+    let resolved = resolve_parent_components(&absolute).map_err(resolve_error)?;
+    if directory.is_relative() {
+        let cwd = std::env::current_dir()
+            .map_err(|error| format!("Cannot locate current directory: {error}"))?;
+        if let Ok(relative) = resolved.strip_prefix(cwd) {
+            return Ok(PathBuf::from(".").join(relative));
+        }
+    }
+    Ok(resolved)
+}
+
 fn run(cli: Cli) -> Result<ExitCode, String> {
     let binary = peer::resolve()?;
-    let violations = engine::check(
-        &binary,
-        &cli.directory,
-        cli.config.as_deref(),
-        cli.threshold,
-    )?;
+    let directory = analysis_directory(cli.directory)?;
+    let violations = engine::check(&binary, &directory, cli.config.as_deref(), cli.threshold)?;
     let mut stderr = io::BufWriter::new(io::stderr().lock());
     if !violations.is_empty() {
-        report::write(&mut stderr, &violations, &cli.directory, cli.threshold)
+        report::write(&mut stderr, &violations, &directory, cli.threshold)
             .and_then(|()| stderr.flush())
             .map_err(|error| error.to_string())?;
         return Ok(ExitCode::FAILURE);
