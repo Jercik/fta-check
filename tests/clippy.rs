@@ -14,33 +14,60 @@ fn plain_clippy_denies_debugging_and_placeholder_macros_and_matches_generated_ch
     assert!(BTreeSet::from(REQUIRED_MACRO_LINTS).is_subset(&denied));
     assert_eq!(
         lint_differences(&denied, include_str!("../.githooks/pre-commit")),
-        BTreeSet::new()
+        []
     );
     assert_eq!(
         lint_differences(&denied, include_str!("../.forgejo/workflows/lint.yml")),
-        BTreeSet::new()
+        []
     );
 }
 
-fn lint_differences(denied: &BTreeSet<&str>, checks: &str) -> BTreeSet<String> {
-    let mut differences = BTreeSet::new();
+#[derive(Debug, PartialEq)]
+enum LintDifference<'a> {
+    MissingFromCommand { command: &'a str, lint: &'a str },
+    MissingFromManifest { command: &'a str, lint: &'a str },
+}
+
+fn lint_differences<'a>(denied: &BTreeSet<&'a str>, checks: &'a str) -> Vec<LintDifference<'a>> {
+    let mut differences = Vec::new();
     let mut commands = checks
         .lines()
         .filter(|line| line.contains("cargo clippy ") && line.contains(" -- "))
         .peekable();
     commands.peek().expect("missing Clippy check");
     for command in commands {
+        let command = command.trim();
         let args: Vec<_> = command.split_whitespace().collect();
         let flags = args
             .windows(2)
             .filter(|pair| pair[0] == "-D")
             .filter_map(|pair| pair[1].strip_prefix("clippy::"))
             .collect();
-        differences.extend(
-            denied
-                .symmetric_difference(&flags)
-                .map(|name| name.to_string()),
-        );
+        for lint in denied.difference(&flags) {
+            differences.push(LintDifference::MissingFromCommand { command, lint });
+        }
+        for lint in flags.difference(denied) {
+            differences.push(LintDifference::MissingFromManifest { command, lint });
+        }
     }
     differences
+}
+
+#[test]
+fn lint_differences_identify_which_side_lacks_each_lint() {
+    let checks = "cargo clippy -- -D clippy::todo -D clippy::panic
+                  cargo clippy --all-features -- -D warnings";
+    assert_eq!(
+        lint_differences(&BTreeSet::from(["todo"]), checks),
+        [
+            LintDifference::MissingFromManifest {
+                command: "cargo clippy -- -D clippy::todo -D clippy::panic",
+                lint: "panic",
+            },
+            LintDifference::MissingFromCommand {
+                command: "cargo clippy --all-features -- -D warnings",
+                lint: "todo",
+            },
+        ]
+    );
 }
