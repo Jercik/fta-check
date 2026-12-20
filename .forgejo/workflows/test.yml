@@ -86,6 +86,9 @@ jobs:
           restore-keys: cargo-registry-${{ runner.os }}-${{ runner.arch }}-
 
       - name: Fetch dependencies
+        # Fetch the whole lockfile: jobs sharing this key may need different
+        # crates. Exact hits never update the cache, so jobs would have to
+        # download any missing crates on every exact hit.
         run: cargo fetch --locked
 
       - name: Run tests
