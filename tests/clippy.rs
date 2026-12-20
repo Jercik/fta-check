@@ -13,26 +13,47 @@ fn plain_clippy_denies_debugging_and_placeholder_macros_and_matches_generated_ch
     const REQUIRED_MACRO_LINTS: [&str; 3] = ["dbg_macro", "todo", "unimplemented"];
     assert!(BTreeSet::from(REQUIRED_MACRO_LINTS).is_subset(&denied));
     assert_eq!(
-        lint_differences(&denied, include_str!("../.githooks/pre-commit")),
+        lint_differences(&denied, include_str!("../.githooks/pre-commit").lines()),
         []
     );
     assert_eq!(
-        lint_differences(&denied, include_str!("../.forgejo/workflows/lint.yml")),
+        lint_differences(
+            &denied,
+            workflow_commands(include_str!("../.forgejo/workflows/lint.yml"))
+        ),
         []
     );
 }
 
+fn workflow_commands(workflow: &str) -> impl Iterator<Item = &str> {
+    workflow.lines().map(|line| {
+        let line = line.trim_start();
+        line.strip_prefix("run:")
+            .or_else(|| line.strip_prefix("- run:"))
+            .unwrap_or(line)
+    })
+}
+
+#[derive(Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum Pass {
+    Default,
+    AllFeatures,
+}
+
 #[derive(Debug, PartialEq)]
 enum LintDifference<'a> {
-    MissingFromCommand { command: &'a str, lint: String },
-    MissingFromManifest { command: &'a str, lint: String },
+    CommandLacks(&'a str, String),
+    ManifestLacks(&'a str, String),
+    MissingPass(Pass),
 }
+
+use LintDifference::{CommandLacks, ManifestLacks, MissingPass};
 
 fn canonical_lint_name(name: &str) -> String {
     name.replace('-', "_")
 }
 
-fn denied_lints(command: &str) -> Option<BTreeSet<String>> {
+fn denied_lints(args: &[String]) -> BTreeSet<String> {
     enum Level {
         Deny,
         Forbid,
@@ -40,15 +61,13 @@ fn denied_lints(command: &str) -> Option<BTreeSet<String>> {
         WarnOrAllow,
     }
 
-    let args = shlex::split(command).expect("invalid Clippy command");
     let mut levels = BTreeMap::new();
-    let separator = args.iter().position(|arg| arg == "--")?;
-    for pair in args[separator..].windows(2) {
-        let Some((prefix, lint)) = pair[1].split_once("clippy::") else {
+    for (index, arg) in args.iter().enumerate() {
+        let Some((prefix, lint)) = arg.split_once("clippy::") else {
             continue;
         };
-        let flag = match prefix {
-            "" => pair[0].as_str(),
+        let flag: &str = match prefix {
+            "" if index > 0 => &args[index - 1],
             long if long.starts_with("--") => {
                 let Some(flag) = long.strip_suffix('=') else {
                     continue;
@@ -69,125 +88,124 @@ fn denied_lints(command: &str) -> Option<BTreeSet<String>> {
             levels.insert(name, level);
         }
     }
-    Some(
-        levels
-            .into_iter()
-            .filter(|(_, level)| matches!(level, Level::Deny | Level::Forbid))
-            .map(|(name, _)| name)
-            .collect(),
-    )
+    levels
+        .into_iter()
+        .filter(|(_, level)| matches!(level, Level::Deny | Level::Forbid))
+        .map(|(name, _)| name)
+        .collect()
 }
 
-fn lint_differences<'a>(denied: &BTreeSet<&str>, checks: &'a str) -> Vec<LintDifference<'a>> {
+fn clippy_pass(command: &str) -> Option<(Pass, BTreeSet<String>)> {
+    if !command.split_whitespace().take(2).eq(["cargo", "clippy"]) {
+        return None;
+    }
+    let args = shlex::split(command).expect("invalid Clippy command");
+    let mut args = args.iter();
+    let mut mode = Pass::Default;
+    for arg in args.by_ref() {
+        match arg.as_str() {
+            "--" => break,
+            "-V" | "--version" => return None,
+            "--all-features" => mode = Pass::AllFeatures,
+            _ => {}
+        }
+    }
+    Some((mode, denied_lints(args.as_slice())))
+}
+
+fn lint_differences<'a>(
+    denied: &BTreeSet<&str>,
+    checks: impl Iterator<Item = &'a str>,
+) -> Vec<LintDifference<'a>> {
     let denied: BTreeSet<_> = denied
         .iter()
         .map(|name| canonical_lint_name(name))
         .collect();
     let mut differences = Vec::new();
-    let mut commands = checks
-        .lines()
-        .map(str::trim)
-        .filter(|line| line.contains("cargo clippy "))
-        .filter_map(|command| denied_lints(command).map(|flags| (command, flags)))
-        .peekable();
-    commands
-        .peek()
-        .expect("no cargo clippy command with a -- separator");
-    for (command, flags) in commands {
-        for lint in denied.difference(&flags) {
-            differences.push(LintDifference::MissingFromCommand {
-                command,
-                lint: lint.clone(),
-            });
+    let mut missing = BTreeSet::from([Pass::Default, Pass::AllFeatures]);
+    for command in checks.map(str::trim) {
+        let Some((mode, explicit)) = clippy_pass(command) else {
+            continue;
+        };
+        missing.remove(&mode);
+        for lint in denied.difference(&explicit) {
+            differences.push(CommandLacks(command, lint.clone()));
         }
-        for lint in flags.difference(&denied) {
-            differences.push(LintDifference::MissingFromManifest {
-                command,
-                lint: lint.clone(),
-            });
+        for lint in explicit.difference(&denied) {
+            differences.push(ManifestLacks(command, lint.clone()));
         }
     }
+    differences.extend(missing.into_iter().map(MissingPass));
     differences
 }
 
 #[test]
 fn lint_differences_identify_which_side_lacks_each_lint() {
-    let checks = "cargo clippy -- -D clippy::todo -D clippy::panic
-                  cargo clippy --all-features -- -D warnings";
+    let checks = "cargo clippy -- -Dclippy::todo -D clippy::panic
+                  cargo clippy --all-features\t-- -D warnings";
     assert_eq!(
-        lint_differences(&BTreeSet::from(["todo"]), checks),
+        lint_differences(&BTreeSet::from(["todo"]), checks.lines()),
         [
-            LintDifference::MissingFromManifest {
-                command: "cargo clippy -- -D clippy::todo -D clippy::panic",
-                lint: "panic".into(),
-            },
-            LintDifference::MissingFromCommand {
-                command: "cargo clippy --all-features -- -D warnings",
-                lint: "todo".into(),
-            },
+            ManifestLacks(
+                "cargo clippy -- -Dclippy::todo -D clippy::panic",
+                "panic".into()
+            ),
+            CommandLacks("cargo clippy --all-features\t-- -D warnings", "todo".into()),
         ]
     );
+}
+
+#[test]
+fn passes_without_lint_arguments_still_need_explicit_denials() {
+    let checks = "- run: cargo clippy -- -D clippy::todo
+                  run: cargo clippy --all-features";
+    assert_eq!(
+        lint_differences(&BTreeSet::from(["todo"]), workflow_commands(checks)),
+        [CommandLacks("cargo clippy --all-features", "todo".into())]
+    );
+    let checks = "cargo clippy
+                  cargo clippy --all-features -- -D clippy::todo";
+    assert_eq!(
+        lint_differences(&BTreeSet::from(["todo"]), checks.lines()),
+        [CommandLacks("cargo clippy", "todo".into())]
+    );
+}
+
+#[test]
+fn a_version_probe_does_not_replace_a_missing_pass() {
+    let checks = "cargo clippy -V
+                  cargo clippy --all-features -- -D clippy::todo";
+    assert_eq!(
+        lint_differences(&BTreeSet::from(["todo"]), checks.lines()),
+        [MissingPass(Pass::Default)]
+    );
+}
+
+fn denials(flags: &str) -> Vec<String> {
+    let (_, denied) = clippy_pass(&format!("cargo clippy -- {flags}")).unwrap();
+    denied.into_iter().collect()
 }
 
 #[test]
 fn lint_differences_use_the_last_level_for_each_lint() {
-    let checks = "cargo clippy -- -A clippy::todo -D clippy::todo
-                  cargo clippy --all-features -- -D clippy::todo -A clippy::todo";
-    assert_eq!(
-        lint_differences(&BTreeSet::from(["todo"]), checks),
-        [LintDifference::MissingFromCommand {
-            command: "cargo clippy --all-features -- -D clippy::todo -A clippy::todo",
-            lint: "todo".into(),
-        }]
-    );
+    assert_eq!(denials("-A clippy::todo -D clippy::todo"), ["todo"]);
+    assert!(denials("-D clippy::todo -A clippy::todo").is_empty());
 }
 
 #[test]
 fn lint_differences_respect_forced_levels_and_shell_arguments() {
-    let checks = "cargo clippy -- --force-warn clippy::todo -D clippy::todo
-                  cargo clippy -- -D clippy::todo # avoid -A clippy::todo
-                  cargo clippy -- -F 'clippy::todo' -A clippy::todo";
-    assert_eq!(
-        lint_differences(&BTreeSet::from(["todo"]), checks),
-        [LintDifference::MissingFromCommand {
-            command: "cargo clippy -- --force-warn clippy::todo -D clippy::todo",
-            lint: "todo".into(),
-        }]
-    );
+    assert!(denials("--force-warn clippy::todo -D clippy::todo").is_empty());
+    assert_eq!(denials("-D clippy::todo # avoid -A clippy::todo"), ["todo"]);
+    assert_eq!(denials("-F 'clippy::todo' -A clippy::todo"), ["todo"]);
 }
 
 #[test]
 fn lint_overrides_accept_hyphenated_names() {
-    let command = "cargo clippy -- -D clippy::dbg_macro --allow=clippy::dbg-macro";
-    assert_eq!(
-        lint_differences(&BTreeSet::from(["dbg_macro"]), command),
-        [LintDifference::MissingFromCommand {
-            command,
-            lint: "dbg_macro".into(),
-        }]
-    );
+    assert!(denials("-D clippy::dbg_macro --allow=clippy::dbg-macro").is_empty());
 }
 
 #[test]
 fn malformed_denials_do_not_satisfy_the_manifest() {
-    let checks = "cargo clippy -- --denyclippy::todo
-                  cargo clippy -- --deny==clippy::todo
-                  cargo clippy --all-features\t-- -D warnings";
-    assert_eq!(
-        lint_differences(&BTreeSet::from(["todo"]), checks),
-        [
-            LintDifference::MissingFromCommand {
-                command: "cargo clippy -- --denyclippy::todo",
-                lint: "todo".into(),
-            },
-            LintDifference::MissingFromCommand {
-                command: "cargo clippy -- --deny==clippy::todo",
-                lint: "todo".into(),
-            },
-            LintDifference::MissingFromCommand {
-                command: "cargo clippy --all-features\t-- -D warnings",
-                lint: "todo".into(),
-            },
-        ]
-    );
+    assert!(denials("--denyclippy::todo").is_empty());
+    assert!(denials("--deny==clippy::todo").is_empty());
 }
