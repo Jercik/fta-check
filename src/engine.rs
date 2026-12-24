@@ -98,8 +98,10 @@ fn diagnostic_prefix(reader: &mut impl Read) -> io::Result<Vec<u8>> {
 }
 
 fn diagnostic_text(prefix: &[u8]) -> String {
-    if prefix.len() > DIAGNOSTIC_LIMIT {
-        let first = String::from_utf8_lossy(&prefix[..DIAGNOSTIC_LIMIT]);
+    if let Some((head, rest)) = prefix.split_at_checked(DIAGNOSTIC_LIMIT)
+        && !rest.is_empty()
+    {
+        let first = String::from_utf8_lossy(head);
         format!("{}… (output truncated)", first.trim())
     } else {
         String::from_utf8_lossy(prefix).trim().to_owned()
