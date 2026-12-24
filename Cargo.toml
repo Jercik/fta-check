@@ -31,5 +31,4 @@ undocumented_unsafe_blocks = "deny"
 unimplemented = "deny"
 
 [dev-dependencies]
-shlex = "2"
 toml = { version = "1", default-features = false, features = ["parse", "serde"] }

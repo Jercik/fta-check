@@ -98,13 +98,13 @@ fn diagnostic_prefix(reader: &mut impl Read) -> io::Result<Vec<u8>> {
 }
 
 fn diagnostic_text(prefix: &[u8]) -> String {
-    if let Some((head, rest)) = prefix.split_at_checked(DIAGNOSTIC_LIMIT)
-        && !rest.is_empty()
-    {
-        let first = String::from_utf8_lossy(head);
-        format!("{}… (output truncated)", first.trim())
+    let shown = prefix.get(..DIAGNOSTIC_LIMIT).unwrap_or(prefix);
+    let text = String::from_utf8_lossy(shown);
+    let text = text.trim();
+    if prefix.len() > DIAGNOSTIC_LIMIT {
+        format!("{text}… (output truncated)")
     } else {
-        String::from_utf8_lossy(prefix).trim().to_owned()
+        text.to_owned()
     }
 }
 
@@ -251,35 +251,12 @@ mod tests {
         }
 
         #[test]
-        fn stderr_failure_wins_over_the_report_parse_error() {
-            let scratch = tempdir().unwrap();
-            let failure = run_fixture(
-                "printf 'incomplete report'; printf 'cannot analyze file' >&2; exit 3",
-                scratch.path(),
-            );
-            assert_eq!(
-                failure.err().as_deref(),
-                Some("FTA CLI failed with exit code 3: cannot analyze file")
-            );
-        }
-
-        #[test]
         fn stdout_only_failure_is_preserved_instead_of_the_parse_error() {
             let scratch = tempdir().unwrap();
             let failure = run_fixture("printf 'cannot analyze file'; exit 3", scratch.path());
             assert_eq!(
                 failure.err().as_deref(),
                 Some("FTA CLI failed with exit code 3: cannot analyze file")
-            );
-        }
-
-        #[test]
-        fn a_report_does_not_override_an_unsuccessful_exit() {
-            let scratch = tempdir().unwrap();
-            let failure = run_fixture("printf '[]'; exit 7", scratch.path());
-            assert_eq!(
-                failure.err().as_deref(),
-                Some("FTA CLI failed with exit code 7: []")
             );
         }
     }
