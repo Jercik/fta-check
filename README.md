@@ -151,7 +151,7 @@ Run the result from a project that has `fta-cli` installed. A binary outside `no
 
 ## After a stable release
 
-The npm package is built from this repository's release binaries in https://code.j4k.dev/j4k-oss/npm-tools. To publish a new release to npm, raise `version` in `packages/fta-check.json` there through a pull request.
+The npm package is built from this repository's release binaries in https://code.j4k.dev/j4k-oss/npm-tools. To publish a new release to npm, [update the package definition](https://code.j4k.dev/j4k-oss/npm-tools#publish-a-package) there.
 
 ## License
 
