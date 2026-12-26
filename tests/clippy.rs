@@ -1,7 +1,11 @@
 use std::collections::BTreeSet;
+use std::sync::LazyLock;
 
-static MANIFEST: std::sync::LazyLock<toml::Table> =
-    std::sync::LazyLock::new(|| toml::from_str(include_str!("../Cargo.toml")).unwrap());
+fn manifest_denials() -> BTreeSet<&'static str> {
+    static MANIFEST: LazyLock<toml::Table> =
+        LazyLock::new(|| toml::from_str(include_str!("../Cargo.toml")).unwrap());
+    clippy_denials(&MANIFEST)
+}
 
 fn clippy_denials(manifest: &toml::Table) -> BTreeSet<&str> {
     manifest["lints"]["clippy"]
@@ -38,10 +42,7 @@ fn table_form_denials_count_toward_clippy_parity() {
 #[test]
 fn manifest_denies_debugging_and_placeholder_macros() {
     let required = BTreeSet::from(["dbg_macro", "todo", "unimplemented"]);
-    let missing: Vec<_> = required
-        .difference(&clippy_denials(&MANIFEST))
-        .copied()
-        .collect();
+    let missing: Vec<_> = required.difference(&manifest_denials()).copied().collect();
     assert!(
         missing.is_empty(),
         "Missing Clippy denials in Cargo.toml: {missing:?}"
@@ -50,7 +51,7 @@ fn manifest_denies_debugging_and_placeholder_macros() {
 
 #[test]
 fn generated_all_targets_clippy_denials_match_the_manifest() {
-    assert_generated_checks_deny(Scope::AllTargets, &clippy_denials(&MANIFEST));
+    assert_generated_checks_deny(Scope::AllTargets, &manifest_denials());
 }
 
 #[test]
