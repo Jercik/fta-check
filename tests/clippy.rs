@@ -16,7 +16,7 @@ fn plain_clippy_denies_debugging_and_placeholder_macros_and_matches_generated_ch
 }
 
 #[test]
-fn generated_checks_deny_unwrap_and_unchecked_indexing_in_shipped_code() {
+fn generated_checks_match_required_shipped_code_lints() {
     // Cargo.toml's lints also apply to tests, so these shipped-code lints are not listed there.
     let shipped_code = BTreeSet::from([
         "unwrap_used",
@@ -90,7 +90,6 @@ fn clippy_pass(command: &str) -> Option<(Scope, Pass, BTreeSet<&str>)> {
         let flag = arg.split_once('=').map_or(*arg, |(flag, _)| flag);
         match flag {
             "--" => break,
-            // A narrowed target selection is neither of the required passes.
             "--lib" | "--bin" | "--bins" | "--example" | "--examples" | "--test" | "--tests"
             | "--bench" | "--benches" => return None,
             "--all-targets" => scope = Scope::AllTargets,

@@ -1,3 +1,6 @@
+#[path = "fixtures/pipe.rs"]
+mod pipe;
+
 use std::process::Command;
 
 #[test]
@@ -35,11 +38,9 @@ fn help_reports_a_read_only_stdout() {
 }
 
 fn assert_closed_pipe(flag: &str) {
-    let (reader, writer) = std::io::pipe().unwrap();
-    drop(reader);
     let output = Command::new(env!("CARGO_BIN_EXE_fta-check"))
         .arg(flag)
-        .stdout(writer)
+        .stdout(pipe::disconnected_writer())
         .output()
         .unwrap();
     assert_eq!(output.status.code(), Some(141));

@@ -86,7 +86,7 @@ fn capture<T, E: From<io::Error>>(
     let mut prefix = Vec::new();
     let result = pipe
         .by_ref()
-        .take(DIAGNOSTIC_LIMIT as u64 + 1)
+        .take(CAPTURE_SIZE as u64)
         .read_to_end(&mut prefix)
         .map_err(E::from)
         .and_then(|_| consume(&mut prefix.as_slice().chain(&mut pipe)));
@@ -144,23 +144,21 @@ fn finish(
             }
         }
     }
-    let drain_failure = stdout
-        .drain
-        .err()
-        .map(|error| format!("Cannot drain FTA stdout: {error}"));
-    match (stdout.result, drain_failure, failures.is_empty()) {
-        (Ok(violations), None, true) => return Ok(violations),
-        (Err(ReadError::Invalid(reason)), None, true) => return Err(reason),
-        (Err(ReadError::Io(error)), drain, _) => {
-            failures.push(format!("Cannot read FTA stdout: {error}"));
-            failures.extend(drain);
-        }
-        (Ok(_) | Err(ReadError::Invalid(_)), drain, _) => failures.extend(drain),
+    if let Err(ReadError::Io(error)) = &stdout.result {
+        failures.push(format!("Cannot read FTA stdout: {error}"));
     }
-    Err(failures.join("; "))
+    if let Err(error) = stdout.drain {
+        failures.push(format!("Cannot drain FTA stdout: {error}"));
+    }
+    match stdout.result {
+        Ok(violations) if failures.is_empty() => Ok(violations),
+        Err(ReadError::Invalid(reason)) if failures.is_empty() => Err(reason),
+        Ok(_) | Err(ReadError::Io(_) | ReadError::Invalid(_)) => Err(failures.join("; ")),
+    }
 }
 
 const DIAGNOSTIC_LIMIT: usize = 8 * 1024;
+const CAPTURE_SIZE: usize = DIAGNOSTIC_LIMIT + 1;
 
 fn diagnostic_text(prefix: &[u8]) -> String {
     let shown = prefix.get(..DIAGNOSTIC_LIMIT).unwrap_or(prefix);
@@ -347,7 +345,7 @@ mod tests {
         }
 
         fn padded_prefix(text: &[u8]) -> impl Read {
-            let padding = DIAGNOSTIC_LIMIT + 1 - text.len();
+            let padding = CAPTURE_SIZE - text.len();
             text.chain(io::repeat(b' ').take(padding as u64))
         }
 

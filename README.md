@@ -10,16 +10,15 @@ Source: https://code.j4k.dev/j4k-oss/fta-check. github.com/Jercik/fta-check is a
 
 ## Quick start
 
-First, apply the [pnpm workspace settings](#pnpm-project) for the `@j4k-oss` registry and `minimumReleaseAge` exemption.
+Follow the [pnpm project instructions](#pnpm-project) to configure the registry and release-age exemption and install both packages. Then run:
 
 ```bash
-pnpm add -D @j4k-oss/fta-check fta-cli
 pnpm exec fta-check ./src
 ```
 
 ## Installation
 
-The npm package is published only as `@j4k-oss/fta-check` on the `code.j4k.dev` registry, which reads anonymously. The unscoped `fta-check` package on npmjs.org is deprecated and gets no updates.
+The npm package is published only as `@j4k-oss/fta-check` on the `code.j4k.dev` registry. You can download it without signing in. The unscoped `fta-check` package on npmjs.org is deprecated and gets no updates.
 
 Without a registry mapping, a bare `@j4k-oss/fta-check` command looks on npmjs.org, finds nothing, and fails with a 404. Map the scope to the Forge registry by adding this line to `~/.npmrc` once:
 
@@ -124,7 +123,7 @@ All files pass FTA threshold check (threshold: 60)
 
 ## Configuration
 
-Most projects need no `fta.json`. By default `fta-check` excludes test files:
+Most projects need no `fta.json`. By default `fta-check` excludes files matching this pattern:
 
 ```json
 {
@@ -134,7 +133,7 @@ Most projects need no `fta.json`. By default `fta-check` excludes test files:
 
 To customize FTA, create an `fta.json` in your project. `fta-check` uses the nearest one in the analyzed directory or any directory above it, so a package in a monorepo can keep its own. `--config <file>` names one to use instead. The file must contain a JSON object. FTA settings such as `exclude_under` go there, and each key you set replaces the default for that key completely, with no merging. See the [FTA configuration docs](https://ftaproject.dev/docs/configuration) for the available keys.
 
-To include test files, override the default with an empty array:
+To clear this exclusion, use an empty array:
 
 ```json
 {

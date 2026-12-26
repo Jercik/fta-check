@@ -3,6 +3,9 @@
 #[path = "fixtures/analyzer.rs"]
 mod analyzer;
 
+#[path = "fixtures/pipe.rs"]
+mod pipe;
+
 use std::fs;
 use std::os::unix::fs::symlink;
 use std::path::Path;
@@ -10,11 +13,17 @@ use std::process::{Command, Output};
 use tempfile::tempdir;
 
 fn run_fixture(script: &str, args: &[&str]) -> Output {
-    let root = tempdir().unwrap();
-    fixture(root.path(), script).args(args).output().unwrap()
+    run_configured(script, |command| {
+        command.args(args);
+    })
 }
 
-fn fixture(root: &Path, script: &str) -> Command {
+fn run_configured(script: &str, configure: impl FnOnce(&mut Command)) -> Output {
+    let root = tempdir().unwrap();
+    run_in(root.path(), script, configure)
+}
+
+fn run_in(root: &Path, script: &str, configure: impl FnOnce(&mut Command)) -> Output {
     let platform = match (std::env::consts::OS, std::env::consts::ARCH) {
         ("macos", "aarch64") => "aarch64-apple-darwin",
         ("macos", "x86_64") => "x86_64-apple-darwin",
@@ -35,29 +44,24 @@ fn fixture(root: &Path, script: &str) -> Command {
     analyzer::install(&binary, script);
     let mut command = Command::new(env!("CARGO_BIN_EXE_fta-check"));
     command.current_dir(root);
-    command
+    configure(&mut command);
+    command.output().unwrap()
 }
 
 #[test]
 fn fta_check_returns_2_on_analyzer_failure_when_stderr_is_closed() {
-    let root = tempdir().unwrap();
-    let (reader, writer) = std::io::pipe().unwrap();
-    drop(reader);
-    let output = fixture(root.path(), "exit 7")
-        .stderr(writer)
-        .output()
-        .unwrap();
+    let output = run_configured("exit 7", |command| {
+        command.stderr(pipe::disconnected_writer());
+    });
     assert_eq!(output.status.code(), Some(2));
     assert!(output.stdout.is_empty());
 }
 
 #[test]
 fn a_usage_error_keeps_its_status_when_stderr_is_closed() {
-    let (reader, writer) = std::io::pipe().unwrap();
-    drop(reader);
     let output = Command::new(env!("CARGO_BIN_EXE_fta-check"))
         .arg("--unknown")
-        .stderr(writer)
+        .stderr(pipe::disconnected_writer())
         .output()
         .unwrap();
     assert_eq!(output.status.code(), Some(2));
@@ -66,12 +70,11 @@ fn a_usage_error_keeps_its_status_when_stderr_is_closed() {
 
 #[test]
 fn verbose_success_requires_writable_stderr() {
-    let root = tempdir().unwrap();
-    let output = fixture(root.path(), "printf '[]'")
-        .arg("--verbose")
-        .stderr(fs::File::open("/dev/null").unwrap())
-        .output()
-        .unwrap();
+    let output = run_configured("printf '[]'", |command| {
+        command
+            .arg("--verbose")
+            .stderr(fs::File::open("/dev/null").unwrap());
+    });
     assert_eq!(output.status.code(), Some(2));
     assert!(output.stdout.is_empty());
 }
@@ -115,16 +118,16 @@ fn withholds_findings_when_the_analyzer_fails_after_printing_a_complete_report()
 
 fn check_short_file(directory: &Path) -> Output {
     let root = tempdir().unwrap();
-    let result = fixture(
+    let result = run_in(
         root.path(),
         &format!(
             r#"cp "$3" config-used.json || exit 1
 {PRINT_FINDING}"#
         ),
-    )
-    .arg(directory)
-    .output()
-    .unwrap();
+        |command| {
+            command.arg(directory);
+        },
+    );
     let config = fs::read(root.path().join("config-used.json")).unwrap();
     let settings: serde_json::Value = serde_json::from_slice(&config).unwrap();
     assert_eq!(settings["exclude_under"], 0);
