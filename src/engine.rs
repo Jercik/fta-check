@@ -39,7 +39,7 @@ pub fn check(
     let stdout = child.stdout.take().expect("piped stdout");
     let stderr = child.stderr.take().expect("piped stderr");
     let stderr_reader = thread::Builder::new()
-        .spawn(move || capture(stderr, |_| Ok(())))
+        .spawn(move || read_stderr(stderr))
         .map_err(|error| reader_start_failure(error, &mut child))?;
 
     let report = read_report(stdout, threshold);
@@ -99,6 +99,10 @@ fn capture<T, E: From<io::Error>>(
     }
 }
 
+fn read_stderr(stderr: impl Read) -> Capture<()> {
+    capture(stderr, |_| Ok(()))
+}
+
 fn read_report(stdout: impl Read, threshold: f64) -> Capture<Vec<Violation>, ReadError> {
     capture(stdout, |reader| report::read(reader, threshold))
 }
@@ -145,20 +149,24 @@ fn finish(
             }
         }
     }
-    match stdout.result {
-        Ok(violations) if failures.is_empty() && stdout.drain.is_ok() => return Ok(violations),
-        Ok(_) => {}
-        Err(ReadError::Io(error)) => failures.push(format!("Cannot read FTA stdout: {error}")),
-        Err(ReadError::Invalid(reason)) => {
-            if analyzer_succeeded {
-                failures.push(reason);
+    let violations = match stdout.result {
+        Ok(violations) => Some(violations),
+        Err(error) => {
+            match error {
+                ReadError::Io(error) => failures.push(format!("Cannot read FTA stdout: {error}")),
+                ReadError::Invalid(reason) if analyzer_succeeded => failures.push(reason),
+                ReadError::Invalid(_) => {}
             }
+            None
         }
-    }
+    };
     if let Err(error) = stdout.drain {
         failures.push(format!("Cannot drain FTA stdout: {error}"));
     }
-    Err(failures.join("; "))
+    match violations {
+        Some(violations) if failures.is_empty() => Ok(violations),
+        _ => Err(failures.join("; ")),
+    }
 }
 
 const DIAGNOSTIC_LIMIT: usize = 8 * 1024;
@@ -353,12 +361,14 @@ mod tests {
             text.chain(io::repeat(b' ').take(padding as u64))
         }
 
-        fn stderr(text: &[u8]) -> thread::Result<Capture<()>> {
-            Ok(Capture {
-                prefix: text.to_vec(),
-                drain: Ok(()),
-                result: Ok(()),
-            })
+        #[test]
+        fn a_valid_report_cannot_hide_a_failed_stderr_drain_after_a_successful_exit() {
+            let result = finish(
+                Ok(std::process::ExitStatus::from_raw(0)),
+                Ok(read_stderr(padded_prefix(b"").chain(read_failure()))),
+                read_report(b"[]".as_slice(), 60.0),
+            );
+            assert_eq!(result.unwrap_err(), "Cannot drain FTA stderr: read failed");
         }
 
         #[test]
@@ -372,7 +382,7 @@ mod tests {
             );
             let result = finish(
                 Ok(std::process::ExitStatus::from_raw(0)),
-                stderr(b""),
+                Ok(read_stderr(io::empty())),
                 read_report(input, 60.0),
             );
             assert_eq!(
@@ -385,7 +395,7 @@ mod tests {
         fn a_failed_analyzer_does_not_hide_unreadable_stdout() {
             let result = finish(
                 Ok(std::process::ExitStatus::from_raw(256)),
-                stderr(b"interrupted"),
+                Ok(read_stderr(b"interrupted".as_slice())),
                 read_report(
                     padded_prefix(b"").chain(ReadFailure(
                         vec![
@@ -407,7 +417,7 @@ mod tests {
         fn missing_diagnostics_are_distinct_from_unreadable_stdout() {
             let result = finish(
                 Ok(std::process::ExitStatus::from_raw(256)),
-                stderr(b""),
+                Ok(read_stderr(io::empty())),
                 read_report(read_failure(), 60.0),
             );
             assert_eq!(
@@ -420,7 +430,7 @@ mod tests {
         fn a_failed_drain_preserves_the_analyzer_diagnostic() {
             let result = finish(
                 Ok(std::process::ExitStatus::from_raw(256)),
-                stderr(b""),
+                Ok(read_stderr(io::empty())),
                 read_report(padded_prefix(b"bad file").chain(read_failure()), 60.0),
             );
             assert_eq!(
@@ -443,14 +453,10 @@ mod tests {
         }
 
         #[test]
-        fn stream_errors_do_not_hide_an_invalid_report_after_success() {
+        fn a_successful_exit_reports_invalid_json_and_both_stderr_read_and_stdout_drain_errors() {
             let error = finish(
                 Ok(std::process::ExitStatus::from_raw(0)),
-                Ok(Capture {
-                    prefix: Vec::new(),
-                    drain: Ok(()),
-                    result: Err(io::Error::other("read failed")),
-                }),
+                Ok(read_stderr(read_failure())),
                 read_report(padded_prefix(b"bad file").chain(read_failure()), 60.0),
             )
             .unwrap_err();
@@ -472,11 +478,7 @@ mod tests {
         fn a_failed_stderr_read_preserves_the_exit_reason() {
             let result = finish(
                 Ok(std::process::ExitStatus::from_raw(256)),
-                Ok(Capture {
-                    prefix: Vec::new(),
-                    drain: Ok(()),
-                    result: Err(io::Error::other("read failed")),
-                }),
+                Ok(read_stderr(read_failure())),
                 read_report(b"".as_slice(), 60.0),
             );
             assert_eq!(
@@ -489,7 +491,7 @@ mod tests {
         fn a_failed_wait_does_not_hide_unreadable_stdout() {
             let result = finish(
                 Err(io::Error::other("wait failed")),
-                stderr(b""),
+                Ok(read_stderr(io::empty())),
                 read_report(read_failure(), 60.0),
             );
             assert_eq!(

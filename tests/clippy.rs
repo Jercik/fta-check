@@ -1,18 +1,56 @@
 use std::collections::BTreeSet;
 
-#[test]
-fn plain_clippy_denies_debugging_and_placeholder_macros_and_matches_generated_checks() {
-    let manifest: toml::Table = toml::from_str(include_str!("../Cargo.toml")).unwrap();
-    let denied: BTreeSet<_> = manifest["lints"]["clippy"]
+static MANIFEST: std::sync::LazyLock<toml::Table> =
+    std::sync::LazyLock::new(|| toml::from_str(include_str!("../Cargo.toml")).unwrap());
+
+fn clippy_denials(manifest: &toml::Table) -> BTreeSet<&str> {
+    manifest["lints"]["clippy"]
         .as_table()
         .unwrap()
         .iter()
-        .filter(|(_, level)| level.as_str() == Some("deny"))
+        .filter(|(_, setting)| {
+            let level = match setting {
+                toml::Value::Table(options) => &options["level"],
+                value => value,
+            };
+            level
+                .as_str()
+                .expect("a Clippy lint level must be a string")
+                == "deny"
+        })
         .map(|(name, _)| name.as_str())
+        .collect()
+}
+
+#[test]
+fn table_form_denials_count_toward_clippy_parity() {
+    let manifest = toml::from_str(
+        r#"
+        [lints.clippy]
+        panic = { level = "deny" }
+        todo = { level = "warn" }
+    "#,
+    )
+    .unwrap();
+    assert_eq!(clippy_denials(&manifest), BTreeSet::from(["panic"]));
+}
+
+#[test]
+fn manifest_denies_debugging_and_placeholder_macros() {
+    let required = BTreeSet::from(["dbg_macro", "todo", "unimplemented"]);
+    let missing: Vec<_> = required
+        .difference(&clippy_denials(&MANIFEST))
+        .copied()
         .collect();
-    const REQUIRED_MACRO_LINTS: [&str; 3] = ["dbg_macro", "todo", "unimplemented"];
-    assert!(BTreeSet::from(REQUIRED_MACRO_LINTS).is_subset(&denied));
-    assert_generated_checks_deny(Scope::AllTargets, &denied);
+    assert!(
+        missing.is_empty(),
+        "Missing Clippy denials in Cargo.toml: {missing:?}"
+    );
+}
+
+#[test]
+fn generated_all_targets_clippy_denials_match_the_manifest() {
+    assert_generated_checks_deny(Scope::AllTargets, &clippy_denials(&MANIFEST));
 }
 
 #[test]
@@ -137,18 +175,22 @@ fn lint_differences<'a>(
 }
 
 #[test]
-fn lint_differences_identify_which_side_lacks_each_lint() {
-    let checks = "cargo clippy --all-targets -- -D clippy::todo -D clippy::panic
-                  cargo clippy --all-targets --all-features\t-- -D warnings";
+fn all_targets_lint_differences_identify_which_side_lacks_each_lint() {
+    let defaults = "cargo clippy --all-targets -- -D clippy::todo -D clippy::panic";
+    let features = "cargo clippy --all-targets --all-features\t-- -D warnings";
     assert_eq!(
-        lint_differences(Scope::AllTargets, &BTreeSet::from(["todo"]), checks.lines()),
+        lint_differences(
+            Scope::AllTargets,
+            &BTreeSet::from(["todo"]),
+            [defaults, features].into_iter()
+        ),
         [
             CommandAdds {
-                command: "cargo clippy --all-targets -- -D clippy::todo -D clippy::panic",
+                command: defaults,
                 lint: "panic",
             },
             CommandLacks {
-                command: "cargo clippy --all-targets --all-features\t-- -D warnings",
+                command: features,
                 lint: "todo",
             },
         ]
