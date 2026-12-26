@@ -184,20 +184,20 @@ fn all_targets_lint_differences_identify_which_side_lacks_each_lint() {
         &BTreeSet::from(["todo"]),
         [defaults, features].into_iter(),
     );
-    assert_eq!(differences.len(), 2, "{differences:?}");
-    assert!(
-        differences.contains(&CommandAdds {
+    let expected = [
+        CommandAdds {
             command: defaults,
-            lint: "panic"
-        }),
-        "{differences:?}"
-    );
-    assert!(
-        differences.contains(&CommandLacks {
+            lint: "panic",
+        },
+        CommandLacks {
             command: features,
-            lint: "todo"
-        }),
-        "{differences:?}"
+            lint: "todo",
+        },
+    ];
+    assert!(
+        differences.len() == expected.len()
+            && expected.iter().all(|item| differences.contains(item)),
+        "expected {expected:?} in any order, got {differences:?}"
     );
 }
 
