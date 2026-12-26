@@ -16,7 +16,7 @@ fn plain_clippy_denies_debugging_and_placeholder_macros_and_matches_generated_ch
 }
 
 #[test]
-fn generated_checks_match_required_shipped_code_lints() {
+fn generated_checks_include_required_shipped_code_lints() {
     // Cargo.toml's lints also apply to tests, so these shipped-code lints are not listed there.
     let shipped_code = BTreeSet::from([
         "unwrap_used",
@@ -126,8 +126,10 @@ fn lint_differences<'a>(
         for lint in denied.difference(&explicit) {
             differences.push(CommandLacks { command, lint });
         }
-        for lint in explicit.difference(denied) {
-            differences.push(CommandAdds { command, lint });
+        if scope == Scope::AllTargets {
+            for lint in explicit.difference(denied) {
+                differences.push(CommandAdds { command, lint });
+            }
         }
     }
     differences.extend(missing.into_iter().map(|mode| MissingPass(scope, mode)));
@@ -136,24 +138,34 @@ fn lint_differences<'a>(
 
 #[test]
 fn lint_differences_identify_which_side_lacks_each_lint() {
-    let checks = "cargo clippy -- -D clippy::todo -D clippy::panic
-                  cargo clippy --all-features\t-- -D warnings";
+    let checks = "cargo clippy --all-targets -- -D clippy::todo -D clippy::panic
+                  cargo clippy --all-targets --all-features\t-- -D warnings";
     assert_eq!(
+        lint_differences(Scope::AllTargets, &BTreeSet::from(["todo"]), checks.lines()),
+        [
+            CommandAdds {
+                command: "cargo clippy --all-targets -- -D clippy::todo -D clippy::panic",
+                lint: "panic",
+            },
+            CommandLacks {
+                command: "cargo clippy --all-targets --all-features\t-- -D warnings",
+                lint: "todo",
+            },
+        ]
+    );
+}
+
+#[test]
+fn additional_shipped_code_denials_are_allowed() {
+    let checks = "cargo clippy -- -D clippy::todo -D clippy::panic
+                  cargo clippy --all-features -- -D clippy::todo -D clippy::panic";
+    assert!(
         lint_differences(
             Scope::ShippedCode,
             &BTreeSet::from(["todo"]),
             checks.lines()
-        ),
-        [
-            CommandAdds {
-                command: "cargo clippy -- -D clippy::todo -D clippy::panic",
-                lint: "panic",
-            },
-            CommandLacks {
-                command: "cargo clippy --all-features\t-- -D warnings",
-                lint: "todo",
-            },
-        ]
+        )
+        .is_empty()
     );
 }
 

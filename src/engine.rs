@@ -108,6 +108,7 @@ fn finish(
     stderr: thread::Result<Capture<()>>,
     stdout: Capture<Vec<Violation>, ReadError>,
 ) -> Result<Vec<Violation>, String> {
+    let analyzer_succeeded = status.as_ref().is_ok_and(|exit| exit.success());
     let mut failures = Vec::new();
     match status {
         Ok(status) if status.success() => {}
@@ -144,17 +145,20 @@ fn finish(
             }
         }
     }
-    if let Err(ReadError::Io(error)) = &stdout.result {
-        failures.push(format!("Cannot read FTA stdout: {error}"));
+    match stdout.result {
+        Ok(violations) if failures.is_empty() && stdout.drain.is_ok() => return Ok(violations),
+        Ok(_) => {}
+        Err(ReadError::Io(error)) => failures.push(format!("Cannot read FTA stdout: {error}")),
+        Err(ReadError::Invalid(reason)) => {
+            if analyzer_succeeded {
+                failures.push(reason);
+            }
+        }
     }
     if let Err(error) = stdout.drain {
         failures.push(format!("Cannot drain FTA stdout: {error}"));
     }
-    match stdout.result {
-        Ok(violations) if failures.is_empty() => Ok(violations),
-        Err(ReadError::Invalid(reason)) if failures.is_empty() => Err(reason),
-        Ok(_) | Err(ReadError::Io(_) | ReadError::Invalid(_)) => Err(failures.join("; ")),
-    }
+    Err(failures.join("; "))
 }
 
 const DIAGNOSTIC_LIMIT: usize = 8 * 1024;
@@ -435,6 +439,32 @@ mod tests {
             assert_eq!(
                 result.unwrap_err(),
                 "FTA CLI failed with exit code 1: bad file; FTA stderr reader panicked"
+            );
+        }
+
+        #[test]
+        fn stream_errors_do_not_hide_an_invalid_report_after_success() {
+            let error = finish(
+                Ok(std::process::ExitStatus::from_raw(0)),
+                Ok(Capture {
+                    prefix: Vec::new(),
+                    drain: Ok(()),
+                    result: Err(io::Error::other("read failed")),
+                }),
+                read_report(padded_prefix(b"bad file").chain(read_failure()), 60.0),
+            )
+            .unwrap_err();
+            assert!(
+                error.contains("Cannot drain FTA stdout: read failed"),
+                "{error}"
+            );
+            assert!(
+                error.contains("Cannot read FTA stderr: read failed"),
+                "{error}"
+            );
+            assert!(
+                error.contains("FTA CLI printed output that is not JSON"),
+                "{error}"
             );
         }
 
