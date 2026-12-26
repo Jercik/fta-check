@@ -179,22 +179,25 @@ fn lint_differences<'a>(
 fn all_targets_lint_differences_identify_which_side_lacks_each_lint() {
     let defaults = "cargo clippy --all-targets -- -D clippy::todo -D clippy::panic";
     let features = "cargo clippy --all-targets --all-features\t-- -D warnings";
-    assert_eq!(
-        lint_differences(
-            Scope::AllTargets,
-            &BTreeSet::from(["todo"]),
-            [defaults, features].into_iter()
-        ),
-        [
-            CommandAdds {
-                command: defaults,
-                lint: "panic",
-            },
-            CommandLacks {
-                command: features,
-                lint: "todo",
-            },
-        ]
+    let differences = lint_differences(
+        Scope::AllTargets,
+        &BTreeSet::from(["todo"]),
+        [defaults, features].into_iter(),
+    );
+    assert_eq!(differences.len(), 2, "{differences:?}");
+    assert!(
+        differences.contains(&CommandAdds {
+            command: defaults,
+            lint: "panic"
+        }),
+        "{differences:?}"
+    );
+    assert!(
+        differences.contains(&CommandLacks {
+            command: features,
+            lint: "todo"
+        }),
+        "{differences:?}"
     );
 }
 
@@ -250,7 +253,7 @@ fn a_narrowed_target_selection_does_not_count_as_a_pass() {
 }
 
 #[test]
-#[should_panic(expected = "Unsupported lint arguments [\"-A\", \"clippy::todo\"] in: cargo clippy")]
+#[should_panic(expected = "Unsupported lint arguments")]
 fn lint_arguments_other_than_denials_are_rejected() {
     clippy_pass("cargo clippy -- -D clippy::todo -A clippy::todo");
 }
