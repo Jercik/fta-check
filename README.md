@@ -10,16 +10,16 @@ Source: https://code.j4k.dev/j4k-oss/fta-check. github.com/Jercik/fta-check is a
 
 ## Quick start
 
+First, apply the [pnpm workspace settings](#pnpm-project) for the `@j4k-oss` registry and `minimumReleaseAge` exemption.
+
 ```bash
 pnpm add -D @j4k-oss/fta-check fta-cli
 pnpm exec fta-check ./src
 ```
 
-The package lives on the `code.j4k.dev` registry, so map the `@j4k-oss` scope to it first (see Installation).
-
 ## Installation
 
-`fta-check` is published only as `@j4k-oss/fta-check` on the `code.j4k.dev` registry, which reads anonymously. The unscoped `fta-check` package on npmjs.org is deprecated and gets no updates.
+The npm package is published only as `@j4k-oss/fta-check` on the `code.j4k.dev` registry, which reads anonymously. The unscoped `fta-check` package on npmjs.org is deprecated and gets no updates.
 
 Without a registry mapping, a bare `@j4k-oss/fta-check` command looks on npmjs.org, finds nothing, and fails with a 404. Map the scope to the Forge registry by adding this line to `~/.npmrc` once:
 
@@ -35,13 +35,13 @@ Run it once without installing:
 npx -y --@j4k-oss:registry=https://code.j4k.dev/api/packages/j4k-oss/npm/ @j4k-oss/fta-check@latest ./src
 ```
 
+If you installed the unscoped package globally before, run `npm uninstall -g fta-check` before installing. Both packages provide the `fta-check` command, so `npm install -g` stops with `EEXIST`.
+
 Install the `fta-check` command globally:
 
 ```bash
-npm install -g --@j4k-oss:registry=https://code.j4k.dev/api/packages/j4k-oss/npm/ @j4k-oss/fta-check
+npm install -g --@j4k-oss:registry=https://code.j4k.dev/api/packages/j4k-oss/npm/ @j4k-oss/fta-check fta-cli
 ```
-
-If you installed the unscoped package globally before, run `npm uninstall -g fta-check` before installing. Both packages provide the `fta-check` command, so `npm install -g` stops with `EEXIST`.
 
 Add it to an npm project:
 
@@ -51,7 +51,9 @@ npm install --save-dev --@j4k-oss:registry=https://code.j4k.dev/api/packages/j4k
 
 Also commit the mapping line to the project's `.npmrc`, so collaborators and CI resolve the scope from the Forge. Without a mapping in the user or project configuration, a later plain `npm install` looks the scope up on npmjs.org and fails with a 404.
 
-In a pnpm project, map the scope in `pnpm-workspace.yaml` and exempt it from `minimumReleaseAge`, then add the package:
+### pnpm project
+
+Map the scope in `pnpm-workspace.yaml` and exempt it from `minimumReleaseAge`, then add the package:
 
 ```yaml
 registries:
@@ -66,9 +68,11 @@ pnpm add -D @j4k-oss/fta-check fta-cli
 
 ### The `fta-cli` peer
 
-`fta-cli` is a peer dependency: install it in the project you check. `fta-check` runs the platform binary inside the installed `fta-cli` package directly, bypassing the `fta` command, which fails when the install path contains a space. If it can't find the package, it exits with status 2 and asks you to install `fta-cli`.
+For a project install, add `fta-cli` to the project. For a global npm install, install `fta-cli` globally alongside `fta-check`.
 
-A copy installed by a package manager looks for `node_modules/fta-cli` starting from its own location, so it uses the `fta-cli` that was installed next to it. A binary installed any other way, such as from a release archive or with `cargo install`, looks upward from the current directory instead.
+`fta-check` runs the platform binary inside the installed `fta-cli` package directly, bypassing the `fta` command, which fails when the install path contains a space. If it can't find the package, it exits with status 2 and asks you to install `fta-cli`.
+
+If the executable’s path after resolving symlinks is under `node_modules`, `fta-check` searches upward from that executable’s directory for the nearest `node_modules/fta-cli`. Otherwise, as with a typical release archive or `cargo install`, it searches upward from the current directory.
 
 ### Supported platforms
 
@@ -102,13 +106,15 @@ fta-check --help
 
 ### Output and exit status
 
-`--help` and `--version` print to stdout and exit with status 0. Otherwise `fta-check` writes nothing to stdout: reports, errors and the `--verbose` message go to stderr. It prints nothing when every file passes, and it prints no report when `fta` fails or its output is incomplete.
+`--help` and `--version` print to stdout and exit with status 0, 141 if the reader closes the pipe first, or 2 on other output errors. Otherwise `fta-check` writes nothing to stdout: reports, errors and the `--verbose` message go to stderr. When every file passes, `fta-check` is silent unless you specify `--verbose`.
+
+If FTA fails or its JSON is incomplete, `fta-check` withholds the formatted report. If FTA fails without a message on stderr, the error can include the start of its stdout.
 
 | Status | Meaning                                                                                                                    |
 | ------ | -------------------------------------------------------------------------------------------------------------------------- |
 | 0      | Every file scores at or below the threshold.                                                                               |
 | 1      | At least one file scores above the threshold.                                                                              |
-| 2      | The check could not run, for example on an unknown option, a missing `fta-cli`, an invalid `fta.json`, or a failing `fta`. |
+| 2      | The check could not produce or write a verdict. Check the options, `fta-cli`, `fta.json` and the output destination.       |
 
 When all files pass with `--verbose`:
 

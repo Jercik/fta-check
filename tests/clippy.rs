@@ -18,7 +18,13 @@ fn plain_clippy_denies_debugging_and_placeholder_macros_and_matches_generated_ch
 #[test]
 fn generated_checks_deny_unwrap_and_unchecked_indexing_in_shipped_code() {
     // Cargo.toml's lints also apply to tests, so these shipped-code lints are not listed there.
-    let shipped_code = BTreeSet::from(["unwrap_used", "indexing_slicing", "string_slice"]);
+    let shipped_code = BTreeSet::from([
+        "unwrap_used",
+        "indexing_slicing",
+        "string_slice",
+        "let_underscore_must_use",
+        "unused_result_ok",
+    ]);
     assert_generated_checks_deny(Scope::ShippedCode, &shipped_code);
 }
 

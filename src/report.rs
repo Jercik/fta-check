@@ -45,7 +45,7 @@ impl<'de> Visitor<'de> for AboveThreshold {
     }
 }
 
-pub fn read(reader: impl Read, threshold: f64) -> Result<Vec<Violation>, String> {
+pub fn read(reader: impl Read, threshold: f64) -> Result<Vec<Violation>, ReadError> {
     let mut json = serde_json::Deserializer::from_reader(BufReader::new(reader));
     let violations = (&mut json)
         .deserialize_seq(AboveThreshold(threshold))
@@ -54,14 +54,26 @@ pub fn read(reader: impl Read, threshold: f64) -> Result<Vec<Violation>, String>
     Ok(violations)
 }
 
-fn report_error(error: serde_json::Error) -> String {
+#[derive(Debug)]
+pub enum ReadError {
+    Io(io::Error),
+    Invalid(String),
+}
+
+impl From<io::Error> for ReadError {
+    fn from(error: io::Error) -> Self {
+        Self::Io(error)
+    }
+}
+
+fn report_error(error: serde_json::Error) -> ReadError {
     use serde_json::error::Category;
     match error.classify() {
-        Category::Data => format!("Invalid FTA CLI report: {error}"),
-        Category::Io => format!("Failed to read FTA CLI output: {error}"),
-        Category::Eof | Category::Syntax => {
-            format!("FTA CLI printed output that is not JSON: SyntaxError: {error}")
-        }
+        Category::Data => ReadError::Invalid(format!("Invalid FTA CLI report: {error}")),
+        Category::Io => ReadError::Io(error.into()),
+        Category::Eof | Category::Syntax => ReadError::Invalid(format!(
+            "FTA CLI printed output that is not JSON: SyntaxError: {error}"
+        )),
     }
 }
 
@@ -210,13 +222,17 @@ The FTA score",
     #[test]
     fn parses_file_results_before_reading_the_remainder() {
         let reader = b"[{!".as_slice().chain(UnreadRemainder);
-        let error = read(reader, 60.0).unwrap_err();
+        let ReadError::Invalid(error) = read(reader, 60.0).unwrap_err() else {
+            panic!("expected invalid JSON")
+        };
         assert!(error.starts_with("FTA CLI printed output that is not JSON: SyntaxError:"));
     }
 
     #[test]
     fn rejects_a_second_json_value_after_the_report() {
-        let error = read(b"[] []".as_slice(), 60.0).unwrap_err();
+        let ReadError::Invalid(error) = read(b"[] []".as_slice(), 60.0).unwrap_err() else {
+            panic!("expected invalid JSON")
+        };
         assert!(error.contains("trailing characters"));
     }
 }

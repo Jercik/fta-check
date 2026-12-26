@@ -41,13 +41,17 @@ fn peer_for(
         .skip(1)
         .any(|dir| dir.file_name().is_some_and(|name| name == "node_modules"));
     if installed_by_package_manager {
-        find_peer(executable.parent().unwrap_or(executable))
+        find_peer(executable.parent().expect("installed executable has a parent"))?.ok_or_else(||
+            "fta-cli not found. For a global npm install of fta-check, run npm i -g fta-cli. For a project install, add fta-cli alongside fta-check using your package manager.".into()
+        )
     } else {
-        find_peer(&current_dir()?)
+        find_peer(&current_dir()?)?.ok_or_else(||
+            "fta-cli not found. Run npm i -D fta-cli in the project and run fta-check from there.".into()
+        )
     }
 }
 
-fn find_peer(start: &Path) -> Result<PathBuf, String> {
+fn find_peer(start: &Path) -> Result<Option<PathBuf>, String> {
     for directory in start
         .ancestors()
         .filter(|dir| !dir.ends_with("node_modules"))
@@ -55,13 +59,13 @@ fn find_peer(start: &Path) -> Result<PathBuf, String> {
         let peer = directory.join("node_modules/fta-cli");
         let manifest = peer.join("package.json");
         match fs::metadata(&manifest) {
-            Ok(metadata) if metadata.is_file() => return Ok(peer),
+            Ok(metadata) if metadata.is_file() => return Ok(Some(peer)),
             Ok(_) => return Err(format!("Not a file: {}", manifest.display())),
             Err(error) if error.kind() == ErrorKind::NotFound => continue,
             Err(error) => return Err(format!("Cannot read {}: {error}", manifest.display())),
         }
     }
-    Err("fta-cli not found. Please install 'fta-cli' (peer dependency) in your project and re-run: npm i -D fta-cli".into())
+    Ok(None)
 }
 
 #[cfg(test)]
@@ -114,7 +118,8 @@ mod tests {
             &working_directory,
         )
         .unwrap_err();
-        assert!(error.starts_with("fta-cli not found."), "{error}");
+        assert!(error.contains("npm i -D fta-cli"), "{error}");
+        assert!(!error.contains("npm i -g"), "{error}");
     }
 
     #[test]
@@ -159,6 +164,7 @@ mod tests {
 
         let error = peer_from(&executable, &project).unwrap_err();
         assert!(error.starts_with("fta-cli not found."), "{error}");
+        assert!(error.contains("npm i -g fta-cli"), "{error}");
     }
 
     #[test]

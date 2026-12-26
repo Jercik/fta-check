@@ -4,7 +4,12 @@ mod engine;
 mod peer;
 mod report;
 
+use std::fs::File;
 use std::io::{self, Write};
+#[cfg(unix)]
+use std::os::fd::AsFd;
+#[cfg(windows)]
+use std::os::windows::io::AsHandle;
 use std::path::PathBuf;
 use std::process::ExitCode;
 
@@ -75,48 +80,88 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
     let binary = peer::resolve()?;
     let directory = AnalysisDirectory::resolve(cli.directory)?;
     let violations = engine::check(&binary, &directory, cli.config.as_deref(), cli.threshold)?;
-    let mut stderr = io::BufWriter::new(io::stderr().lock());
-    if !violations.is_empty() {
-        report::write(&mut stderr, &violations, directory.operand(), cli.threshold)
-            .and_then(|()| stderr.flush())
-            .map_err(|error| error.to_string())?;
-        return Ok(ExitCode::FAILURE);
+    match (violations.is_empty(), cli.verbose) {
+        (true, false) => Ok(ExitCode::SUCCESS),
+        (true, true) => {
+            write_result(|out| {
+                writeln!(
+                    out,
+                    "All files pass FTA threshold check (threshold: {})",
+                    report::format_threshold(cli.threshold)
+                )
+            })?;
+            Ok(ExitCode::SUCCESS)
+        }
+        (false, _) => {
+            write_result(|out| {
+                report::write(out, &violations, directory.operand(), cli.threshold)
+            })?;
+            Ok(ExitCode::FAILURE)
+        }
     }
-    if cli.verbose {
-        writeln!(
-            stderr,
-            "All files pass FTA threshold check (threshold: {})",
-            report::format_threshold(cli.threshold)
-        )
-        .and_then(|()| stderr.flush())
-        .map_err(|error| error.to_string())?;
+}
+
+fn write_result(write: impl FnOnce(&mut dyn Write) -> io::Result<()>) -> Result<(), String> {
+    let file =
+        output_file(io::stderr().lock()).map_err(|error| format!("Cannot open stderr: {error}"))?;
+    let mut out = io::BufWriter::new(file);
+    write(&mut out)
+        .and_then(|()| out.flush())
+        .map_err(|error| format!("Cannot write to stderr: {error}"))
+}
+
+enum Failure {
+    Usage(clap::Error),
+    Runtime(String),
+}
+
+fn failure(error: Failure) -> ExitCode {
+    #[expect(
+        clippy::let_underscore_must_use,
+        reason = "there is nowhere else to report a failed stderr write; preserve the error status"
+    )]
+    let _ = match error {
+        Failure::Usage(error) => error.print(),
+        Failure::Runtime(error) => writeln!(io::stderr(), "Error: {error}"),
+    };
+    ExitCode::from(2)
+}
+
+#[cfg(unix)]
+fn output_file(stream: impl AsFd) -> io::Result<File> {
+    stream.as_fd().try_clone_to_owned().map(File::from)
+}
+
+#[cfg(windows)]
+fn output_file(stream: impl AsHandle) -> io::Result<File> {
+    stream.as_handle().try_clone_to_owned().map(File::from)
+}
+
+fn stdout_status(message: impl std::fmt::Display) -> ExitCode {
+    let result = output_file(io::stdout().lock()).and_then(|file| {
+        let mut output = anstream::AutoStream::auto(file);
+        write!(output, "{message}")?;
+        output.flush()
+    });
+    match result {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(error) if error.kind() == io::ErrorKind::BrokenPipe => ExitCode::from(141),
+        Err(error) => failure(Failure::Runtime(format!("Cannot write to stdout: {error}"))),
     }
-    Ok(ExitCode::SUCCESS)
 }
 
 fn main() -> ExitCode {
     let cli = match Cli::try_parse() {
         Ok(cli) => cli,
         Err(error) if error.kind() == ErrorKind::DisplayVersion => {
-            println!("{VERSION}");
-            return ExitCode::SUCCESS;
+            return stdout_status(format_args!("{VERSION}\n"));
         }
-        Err(error) => {
-            let code = if error.use_stderr() {
-                ExitCode::from(2)
-            } else {
-                ExitCode::SUCCESS
-            };
-            let _ = error.print();
-            return code;
-        }
+        Err(error) if error.use_stderr() => return failure(Failure::Usage(error)),
+        Err(help) => return stdout_status(help.render().ansi()),
     };
     match run(cli) {
         Ok(code) => code,
-        Err(error) => {
-            eprintln!("Error: {error}");
-            ExitCode::from(2)
-        }
+        Err(error) => failure(Failure::Runtime(error)),
     }
 }
 

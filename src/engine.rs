@@ -1,3 +1,7 @@
+#[cfg(all(test, unix))]
+#[path = "../tests/fixtures/analyzer.rs"]
+mod analyzer;
+
 use std::fs;
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
@@ -8,7 +12,7 @@ use serde_json::Value;
 use tempfile::NamedTempFile;
 
 use crate::analysis_directory::AnalysisDirectory;
-use crate::report::{self, Violation};
+use crate::report::{self, ReadError, Violation};
 
 pub fn check(
     binary: &Path,
@@ -32,76 +36,137 @@ pub fn check(
             _ => format!("Failed to execute FTA CLI at {}: {error}", binary.display()),
         })?;
 
-    let mut stdout = child.stdout.take().expect("piped stdout");
-    let mut stderr = child.stderr.take().expect("piped stderr");
+    let stdout = child.stdout.take().expect("piped stdout");
+    let stderr = child.stderr.take().expect("piped stderr");
     let stderr_reader = thread::Builder::new()
-        .spawn(move || {
-            let prefix = diagnostic_prefix(&mut stderr)?;
-            io::copy(&mut stderr, &mut io::sink())?;
-            Ok::<_, io::Error>(prefix)
-        })
-        .map_err(|error| {
-            let _ = child.kill();
-            let _ = child.wait();
-            format!("Cannot start FTA stderr reader: {error}")
-        })?;
+        .spawn(move || capture(stderr, |_| Ok(())))
+        .map_err(|error| reader_start_failure(error, &mut child))?;
 
-    let stdout_prefix = diagnostic_prefix(&mut stdout);
-    let parsed = match &stdout_prefix {
-        Ok(prefix) => report::read(prefix.as_slice().chain(&mut stdout), threshold),
-        Err(error) => Err(format!("Cannot read FTA stdout: {error}")),
-    };
-    // A parse error may leave the pipe full. FTA must finish so its exit status
-    // and diagnostics take precedence over a malformed or incomplete report.
-    let drained = io::copy(&mut stdout, &mut io::sink());
-    drop(stdout);
-    let status = child
-        .wait()
-        .map_err(|error| format!("Cannot wait for FTA: {error}"));
-    let stderr_prefix = stderr_reader
-        .join()
-        .map_err(|_| "FTA stderr reader panicked".to_owned())?
-        .map_err(|error| format!("Cannot read FTA stderr: {error}"))?;
-    let status = status?;
-    if !status.success() {
-        let stderr_text = diagnostic_text(&stderr_prefix);
-        let detail = if stderr_text.is_empty() {
-            stdout_prefix
-                .as_deref()
-                .map(diagnostic_text)
-                .unwrap_or_default()
-        } else {
-            stderr_text
-        };
-        let mut message = match status.code() {
-            Some(code) => format!("FTA CLI failed with exit code {code}"),
-            None => format!("FTA CLI terminated: {status}"),
-        };
-        if !detail.is_empty() {
-            message.push_str(": ");
-            message.push_str(&detail);
-        }
-        return Err(message);
+    let report = read_report(stdout, threshold);
+    let status = child.wait();
+    let diagnostics = stderr_reader.join();
+    finish(status, diagnostics, report)
+}
+
+trait AnalyzerProcess {
+    fn kill(&mut self) -> io::Result<()>;
+    fn wait(&mut self) -> io::Result<()>;
+}
+
+impl AnalyzerProcess for std::process::Child {
+    fn kill(&mut self) -> io::Result<()> {
+        self.kill()
     }
-    drained.map_err(|error| format!("Cannot read FTA stdout: {error}"))?;
-    parsed
+    fn wait(&mut self) -> io::Result<()> {
+        self.wait().map(|_| ())
+    }
+}
+
+fn reader_start_failure(error: io::Error, child: &mut impl AnalyzerProcess) -> String {
+    let reason = format!("Cannot start FTA stderr reader: {error}");
+    if let Err(error) = child.kill() {
+        return format!("{reason}; cannot stop FTA: {error}");
+    }
+    match child.wait() {
+        Ok(()) => reason,
+        Err(error) => format!("{reason}; cannot wait for FTA: {error}"),
+    }
+}
+
+struct Capture<T, E = io::Error> {
+    prefix: Vec<u8>,
+    result: Result<T, E>,
+    drain: io::Result<()>,
+}
+
+fn capture<T, E: From<io::Error>>(
+    mut pipe: impl Read,
+    consume: impl FnOnce(&mut dyn Read) -> Result<T, E>,
+) -> Capture<T, E> {
+    let mut prefix = Vec::new();
+    let result = pipe
+        .by_ref()
+        .take(DIAGNOSTIC_LIMIT as u64 + 1)
+        .read_to_end(&mut prefix)
+        .map_err(E::from)
+        .and_then(|_| consume(&mut prefix.as_slice().chain(&mut pipe)));
+    // Let FTA finish writing even after a read or parse error so its exit status and diagnostics take precedence.
+    let drain = io::copy(&mut pipe, &mut io::sink()).map(|_| ());
+    Capture {
+        prefix,
+        result,
+        drain,
+    }
+}
+
+fn read_report(stdout: impl Read, threshold: f64) -> Capture<Vec<Violation>, ReadError> {
+    capture(stdout, |reader| report::read(reader, threshold))
+}
+
+fn finish(
+    status: io::Result<std::process::ExitStatus>,
+    stderr: thread::Result<Capture<()>>,
+    stdout: Capture<Vec<Violation>, ReadError>,
+) -> Result<Vec<Violation>, String> {
+    let mut failures = Vec::new();
+    match status {
+        Ok(status) if status.success() => {}
+        Ok(status) => {
+            let mut reason = match status.code() {
+                Some(code) => format!("FTA CLI failed with exit code {code}"),
+                None => format!("FTA CLI terminated: {status}"),
+            };
+            let detail = match &stderr {
+                Ok(capture) => diagnostic_text(&capture.prefix),
+                Err(_) => String::new(),
+            };
+            let detail = if detail.is_empty() {
+                diagnostic_text(&stdout.prefix)
+            } else {
+                detail
+            };
+            if !detail.is_empty() {
+                reason.push_str(": ");
+                reason.push_str(&detail);
+            }
+            failures.push(reason);
+        }
+        Err(error) => failures.push(format!("Cannot wait for FTA: {error}")),
+    }
+    match stderr {
+        Err(_) => failures.push("FTA stderr reader panicked".into()),
+        Ok(capture) => {
+            if let Err(error) = capture.result {
+                failures.push(format!("Cannot read FTA stderr: {error}"));
+            }
+            if let Err(error) = capture.drain {
+                failures.push(format!("Cannot drain FTA stderr: {error}"));
+            }
+        }
+    }
+    let drain_failure = stdout
+        .drain
+        .err()
+        .map(|error| format!("Cannot drain FTA stdout: {error}"));
+    match (stdout.result, drain_failure, failures.is_empty()) {
+        (Ok(violations), None, true) => return Ok(violations),
+        (Err(ReadError::Invalid(reason)), None, true) => return Err(reason),
+        (Err(ReadError::Io(error)), drain, _) => {
+            failures.push(format!("Cannot read FTA stdout: {error}"));
+            failures.extend(drain);
+        }
+        (Ok(_) | Err(ReadError::Invalid(_)), drain, _) => failures.extend(drain),
+    }
+    Err(failures.join("; "))
 }
 
 const DIAGNOSTIC_LIMIT: usize = 8 * 1024;
-
-fn diagnostic_prefix(reader: &mut impl Read) -> io::Result<Vec<u8>> {
-    let mut prefix = Vec::new();
-    reader
-        .take(DIAGNOSTIC_LIMIT as u64 + 1)
-        .read_to_end(&mut prefix)?;
-    Ok(prefix)
-}
 
 fn diagnostic_text(prefix: &[u8]) -> String {
     let shown = prefix.get(..DIAGNOSTIC_LIMIT).unwrap_or(prefix);
     let text = String::from_utf8_lossy(shown);
     let text = text.trim();
-    if prefix.len() > DIAGNOSTIC_LIMIT {
+    if !text.is_empty() && prefix.len() > DIAGNOSTIC_LIMIT {
         format!("{text}… (output truncated)")
     } else {
         text.to_owned()
@@ -156,6 +221,48 @@ mod tests {
     use super::*;
     use serde_json::json;
     use tempfile::tempdir;
+
+    enum CleanupFailure {
+        Kill,
+        Wait,
+    }
+
+    impl AnalyzerProcess for CleanupFailure {
+        fn kill(&mut self) -> io::Result<()> {
+            match self {
+                Self::Kill => Err(io::Error::other("permission denied")),
+                Self::Wait => Ok(()),
+            }
+        }
+        fn wait(&mut self) -> io::Result<()> {
+            match self {
+                Self::Kill => panic!("must not wait for a running analyzer"),
+                Self::Wait => Err(io::Error::other("status unavailable")),
+            }
+        }
+    }
+
+    #[test]
+    fn a_reader_start_failure_includes_a_failed_stop() {
+        assert_eq!(
+            reader_start_failure(
+                io::Error::other("thread unavailable"),
+                &mut CleanupFailure::Kill
+            ),
+            "Cannot start FTA stderr reader: thread unavailable; cannot stop FTA: permission denied"
+        );
+    }
+
+    #[test]
+    fn a_failed_wait_after_stopping_fta_names_the_failed_operation() {
+        assert_eq!(
+            reader_start_failure(
+                io::Error::other("thread unavailable"),
+                &mut CleanupFailure::Wait
+            ),
+            "Cannot start FTA stderr reader: thread unavailable; cannot wait for FTA: status unavailable"
+        );
+    }
 
     fn read_effective(directory: &Path, config: Option<&Path>) -> Value {
         let directory = AnalysisDirectory::resolve(directory.to_owned()).unwrap();
@@ -222,12 +329,150 @@ mod tests {
     #[cfg(unix)]
     mod subprocess {
         use super::*;
-        use std::os::unix::fs::PermissionsExt;
+        use std::os::unix::process::ExitStatusExt;
+
+        struct ReadFailure(std::vec::IntoIter<io::Error>);
+
+        fn read_failure() -> ReadFailure {
+            ReadFailure(vec![io::Error::other("read failed")].into_iter())
+        }
+
+        impl Read for ReadFailure {
+            fn read(&mut self, _: &mut [u8]) -> io::Result<usize> {
+                match self.0.next() {
+                    Some(error) => Err(error),
+                    None => Ok(0),
+                }
+            }
+        }
+
+        fn padded_prefix(text: &[u8]) -> impl Read {
+            let padding = DIAGNOSTIC_LIMIT + 1 - text.len();
+            text.chain(io::repeat(b' ').take(padding as u64))
+        }
+
+        fn stderr(text: &[u8]) -> thread::Result<Capture<()>> {
+            Ok(Capture {
+                prefix: text.to_vec(),
+                drain: Ok(()),
+                result: Ok(()),
+            })
+        }
+
+        #[test]
+        fn a_failed_prefix_read_does_not_skip_the_drain() {
+            let input = ReadFailure(
+                vec![
+                    io::Error::other("prefix failed"),
+                    io::Error::other("drain failed"),
+                ]
+                .into_iter(),
+            );
+            let result = finish(
+                Ok(std::process::ExitStatus::from_raw(0)),
+                stderr(b""),
+                read_report(input, 60.0),
+            );
+            assert_eq!(
+                result.unwrap_err(),
+                "Cannot read FTA stdout: prefix failed; Cannot drain FTA stdout: drain failed"
+            );
+        }
+
+        #[test]
+        fn a_failed_analyzer_does_not_hide_unreadable_stdout() {
+            let result = finish(
+                Ok(std::process::ExitStatus::from_raw(256)),
+                stderr(b"interrupted"),
+                read_report(
+                    padded_prefix(b"").chain(ReadFailure(
+                        vec![
+                            io::Error::other("parse read failed"),
+                            io::Error::other("drain failed"),
+                        ]
+                        .into_iter(),
+                    )),
+                    60.0,
+                ),
+            );
+            assert_eq!(
+                result.unwrap_err(),
+                "FTA CLI failed with exit code 1: interrupted; Cannot read FTA stdout: parse read failed; Cannot drain FTA stdout: drain failed"
+            );
+        }
+
+        #[test]
+        fn missing_diagnostics_are_distinct_from_unreadable_stdout() {
+            let result = finish(
+                Ok(std::process::ExitStatus::from_raw(256)),
+                stderr(b""),
+                read_report(read_failure(), 60.0),
+            );
+            assert_eq!(
+                result.unwrap_err(),
+                "FTA CLI failed with exit code 1; Cannot read FTA stdout: read failed"
+            );
+        }
+
+        #[test]
+        fn a_failed_drain_preserves_the_analyzer_diagnostic() {
+            let result = finish(
+                Ok(std::process::ExitStatus::from_raw(256)),
+                stderr(b""),
+                read_report(padded_prefix(b"bad file").chain(read_failure()), 60.0),
+            );
+            assert_eq!(
+                result.unwrap_err(),
+                "FTA CLI failed with exit code 1: bad file… (output truncated); Cannot drain FTA stdout: read failed"
+            );
+        }
+
+        #[test]
+        fn a_reader_panic_preserves_the_stdout_diagnostic() {
+            let result = finish(
+                Ok(std::process::ExitStatus::from_raw(256)),
+                Err(Box::new("reader failure")),
+                read_report(b"bad file".as_slice(), 60.0),
+            );
+            assert_eq!(
+                result.unwrap_err(),
+                "FTA CLI failed with exit code 1: bad file; FTA stderr reader panicked"
+            );
+        }
+
+        #[test]
+        fn a_failed_stderr_read_preserves_the_exit_reason() {
+            let result = finish(
+                Ok(std::process::ExitStatus::from_raw(256)),
+                Ok(Capture {
+                    prefix: Vec::new(),
+                    drain: Ok(()),
+                    result: Err(io::Error::other("read failed")),
+                }),
+                read_report(b"".as_slice(), 60.0),
+            );
+            assert_eq!(
+                result.unwrap_err(),
+                "FTA CLI failed with exit code 1; Cannot read FTA stderr: read failed"
+            );
+        }
+
+        #[test]
+        fn a_failed_wait_does_not_hide_unreadable_stdout() {
+            let result = finish(
+                Err(io::Error::other("wait failed")),
+                stderr(b""),
+                read_report(read_failure(), 60.0),
+            );
+            assert_eq!(
+                result.unwrap_err(),
+                "Cannot wait for FTA: wait failed; Cannot read FTA stdout: read failed"
+            );
+        }
 
         fn run_fixture(script: &str, directory: &Path) -> Result<Vec<Violation>, String> {
             let binary = directory.join("fake analyzer");
-            fs::write(&binary, format!("#!/bin/sh\nset -eu\n{script}\n")).unwrap();
-            fs::set_permissions(&binary, fs::Permissions::from_mode(0o755)).unwrap();
+            analyzer::install(&binary, &format!("set -eu\n{script}\n"));
             let directory = AnalysisDirectory::resolve(directory.to_owned())?;
             check(&binary, &directory, None, 60.0)
         }

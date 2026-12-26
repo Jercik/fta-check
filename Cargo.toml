@@ -1,6 +1,6 @@
 [package]
 name = "fta-check"
-version = "4.0.2"
+version = "4.0.3"
 edition = "2024"
 rust-version = "1.90"
 description = "Check file complexity scores from the project's Fast TypeScript Analyzer"
@@ -12,6 +12,7 @@ publish = false
 release-platform = ["darwin", "linux-gnu"]
 
 [dependencies]
+anstream = "1"
 clap = { version = "4", features = ["derive"] }
 ryu-js = "1"
 serde = { version = "1", features = ["derive"] }
@@ -25,6 +26,7 @@ serde_json = { version = "1", features = ["float_roundtrip"] }
 unsafe_code = "forbid"
 
 [lints.clippy]
+allow_attributes_without_reason = "deny"
 dbg_macro = "deny"
 todo = "deny"
 undocumented_unsafe_blocks = "deny"
