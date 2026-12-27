@@ -28,6 +28,7 @@ unsafe_code = "forbid"
 [lints.clippy]
 allow_attributes_without_reason = "deny"
 dbg_macro = "deny"
+disallowed_methods = "deny"
 todo = "deny"
 undocumented_unsafe_blocks = "deny"
 unimplemented = "deny"
